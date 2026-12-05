@@ -97,6 +97,7 @@
 	"ramdisk_addr_r=0x6b000000\0" \
 	"loadaddr=0x4c000000\0" \
 	"vendor_boot_comp_addr_r=0x50f00000\0" \
+	"dtbo_addr_r=0x53000000\0" \
 	"menucmd=bcb ab_select android_slot scsi 2#misc --no-dec; bootmenu -1\0" \
 	"bootmenu_0=Boot Android=" \
 		"bootmeth order android; " \

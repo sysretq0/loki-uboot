@@ -19,7 +19,9 @@
 #include <bootmeth.h>
 #include <dm.h>
 #include <env.h>
+#include <fdt_support.h>
 #include <image.h>
+#include <image-android-dt.h>
 #include <malloc.h>
 #include <mapmem.h>
 #include <part.h>
@@ -649,6 +651,81 @@ static int boot_android_normal(struct bootflow *bflow)
 	if (priv->header_version >= 3)
 		set_avendor_bootimg_addr(vloadaddr);
 	set_abootimg_addr(loadaddr);
+
+	/*
+	 * DTBO. The kernel panics without it, so it is not
+	 * optional. The base DTB is in vendor_boot, but the
+	 * overlays that customize it for this hardware are
+	 * in the dtbo partition, as a DT table. Load dtbo
+	 * for the active slot, take the overlay by index,
+	 * apply it to the DTB, and put the overlaid DTB
+	 * back where bootm will read it, in the vendor_boot
+	 * DTB area. The DTB area is page aligned, so there
+	 * is a little slack. If the overlaid DTB does not
+	 * fit, log it and boot without the overlay, which
+	 * will panic, but at least the reason is visible.
+	 */
+	if (priv->header_version >= 3) {
+		ulong dtbo_addr = env_get_hex("dtbo_addr_r", 0);
+		ulong dtb_addr, dtbo_img_addr;
+		u32 dtb_size, dtbo_size, dtb_idx;
+		void *dtb_buf;
+		int err;
+
+		ret = read_slotted_partition(desc, "dtbo", priv->slot,
+					     0x800000,
+					     dtbo_addr, &priv->vendor_boot_part_size);
+		if (ret < 0) {
+			log_err("ANDROID: Could not read dtbo partition\n");
+		} else if (!android_dt_check_header(dtbo_addr)) {
+			log_err("ANDROID: dtbo is not a DT table\n");
+		} else {
+			dtb_idx = (u32)env_get_ulong("adtb_idx", 10, 0);
+			if (!android_image_get_dtb_by_index(loadaddr, vloadaddr,
+							    dtb_idx, &dtb_addr,
+							    &dtb_size)) {
+				log_err("ANDROID: Could not get DTB from vendor_boot\n");
+			} else if (!android_dt_get_fdt_by_index(dtbo_addr, 0,
+								 &dtbo_img_addr,
+								 &dtbo_size)) {
+				log_err("ANDROID: Could not get DTBO overlay\n");
+			} else {
+				/*
+				 * Copy the DTB out, expand it, apply
+				 * the overlay, then copy it back if
+				 * it fits in the DTB area.
+				 */
+				dtb_buf = malloc(dtb_size + dtbo_size + 4096);
+				if (!dtb_buf) {
+					log_err("ANDROID: No memory for DTB overlay\n");
+				} else {
+					memcpy(dtb_buf, (void *)dtb_addr, dtb_size);
+					err = fdt_open_into(dtb_buf, dtb_buf,
+							    dtb_size + dtbo_size + 4096);
+					if (err < 0) {
+						log_err("ANDROID: fdt_open_into failed: %d\n", err);
+					} else {
+						err = fdt_overlay_apply_verbose(dtb_buf,
+										(void *)dtbo_img_addr);
+						if (err < 0) {
+							log_err("ANDROID: DTBO overlay failed\n");
+						} else if (fdt_totalsize(dtb_buf) <=
+							   ALIGN(dtb_size, 4096)) {
+							memcpy((void *)dtb_addr, dtb_buf,
+							       fdt_totalsize(dtb_buf));
+							log_debug("ANDROID: Applied DTBO overlay, DTB now %d bytes\n",
+								  fdt_totalsize(dtb_buf));
+						} else {
+							log_err("ANDROID: Overlaid DTB %d bytes does not fit in DTB area %d bytes\n",
+								fdt_totalsize(dtb_buf),
+								ALIGN(dtb_size, 4096));
+						}
+					}
+					free(dtb_buf);
+				}
+			}
+		}
+	}
 
 	if (priv->slot)
 		free(priv->slot);
