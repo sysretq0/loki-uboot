@@ -86,8 +86,21 @@ make -C "$REPO" O="$OUT" -j"$JOBS"
 echo "== Building loader stub =="
 make -C "$REPO/loki/stub" CROSS_COMPILE="$CROSS_COMPILE" BUILD_DIR="$OUT"
 
-echo "== Building EL3 sec hook =="
-make -C "$REPO/loki/sec" CROSS_COMPILE="$CROSS_COMPILE" BUILD_DIR="$OUT/sec"
+# Loki sec is compile-time gated (CONFIG_LOKI_SEC in the U-Boot
+# .config, written by the defconfig step above). When it is not
+# set, no sec code is built and pack.py gets no --sec-cave, so
+# bl2_ext is left unpatched and the image has no EL3 hook.
+SEC_ENABLED=0
+if grep -q "^CONFIG_LOKI_SEC=y" "$OUT/.config" 2>/dev/null; then
+    SEC_ENABLED=1
+fi
+
+if [ "$SEC_ENABLED" = 1 ]; then
+    echo "== Building EL3 sec hook (CONFIG_LOKI_SEC=y) =="
+    make -C "$REPO/loki/sec" CROSS_COMPILE="$CROSS_COMPILE" BUILD_DIR="$OUT/sec" LOKI_SEC=1
+else
+    echo "== EL3 sec hook skipped (CONFIG_LOKI_SEC is not set) =="
+fi
 
 UBOOT_BIN="$OUT/u-boot.bin"
 SIZE=$(wc -c < "$UBOOT_BIN")
@@ -110,15 +123,19 @@ STOCK="${STOCK:-}"
     echo "FATAL: $OUT/loki-stub.bin is missing. The stub must be built before pack." >&2
     exit 1
 }
-[ -f "$OUT/sec/bl2_ext_cave.bin" ] || {
-    echo "FATAL: $OUT/sec/bl2_ext_cave.bin is missing. The sec hook must be built before pack." >&2
-    exit 1
-}
+SEC_CAVE_ARGS=()
+if [ "$SEC_ENABLED" = 1 ]; then
+    [ -f "$OUT/sec/bl2_ext_cave.bin" ] || {
+        echo "FATAL: $OUT/sec/bl2_ext_cave.bin is missing. The sec hook must be built before pack." >&2
+        exit 1
+    }
+    SEC_CAVE_ARGS=(--sec-cave "$OUT/sec/bl2_ext_cave.bin")
+fi
 PACKED="$OUT/lk_loki.img"
 echo "== Packing $PACKED =="
 python3 "$REPO/scripts/loki-tools/pack.py" --board "$BOARD" \
     --stock "$STOCK" --out "$PACKED" --uboot "$UBOOT_BIN" --stub "$OUT/loki-stub.bin" \
-    --sec-cave "$OUT/sec/bl2_ext_cave.bin"
+    "${SEC_CAVE_ARGS[@]}"
 
 if [ "$MODE" = "verify" ]; then
     echo "== Verifying $PACKED =="

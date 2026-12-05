@@ -17,7 +17,12 @@ CROSS_COMPILE ?= aarch64-none-linux-gnu-
 BUILD_DIR ?= build
 TARGET ?= mt6789
 
-# bl2_ext cave geometry (from old Loki, verified against stock lk.img:
+# Compile-time gate: sec is only built when LOKI_SEC=1.
+# build.sh sets this from CONFIG_LOKI_SEC in the U-Boot .config.
+# LOKI_SEC=0 skips the hook and the patcher entirely, so no sec
+# code is produced. Default 1, so a direct `make` here still
+# builds the hook, as before.
+LOKI_SEC ?= 1
 # hook at 0x66c0 is a BL to 0x436c4; cave at 0x16800, 5888 bytes).
 BL2_CAVE_BASE := 0x16800
 BL2_CAVE_SIZE := 5888
@@ -39,7 +44,12 @@ ASFLAGS := -fno-pie -fno-pic -mgeneral-regs-only -mstrict-align \
 
 OBJS := $(BUILD_DIR)/bl31_hook.o $(BUILD_DIR)/bl31_hook_asm.o
 
+ifeq ($(LOKI_SEC),0)
+all:
+	@echo "loki/sec: LOKI_SEC=0, sec disabled, skipping EL3 hook build"
+else
 all: $(BUILD_DIR)/loki-sec-hook.bin $(BUILD_DIR)/bl2_ext_cave.bin
+endif
 
 $(BUILD_DIR)/bl31_hook.o: bl31_hook.c el3_abi.h targets/$(TARGET)/target_config.h
 	@mkdir -p $(BUILD_DIR)
