@@ -52,8 +52,18 @@ Docs: `docs/firmware-loading.md`,
 `docs/boot-sequence.md`. LK trace: 2026-12-06, stock LK
 disassembly, `lk.bin`.
 
-Must implement:
-- Shared loader helper: replicate LK `0x50F5BAAC`
+Implemented 2026-12-06, branch `loki`, built and verified
+(pack + verify), NOT flashed, NOT run on hardware:
+`board/mediatek/mt6789/firmware.c` + `firmware.h`, wired
+into `boot_android_normal()`, DT fixups in
+`ft_board_setup()`. Commits: shared helper, SCP, SPM,
+DPM, modem, consys carveouts, wiring, docs. Image SHA
+(see the wiring commit; the image changes as the code
+changes — do not trust a SHA from this TODO, read it
+from the build).
+
+Implemented:
+- Shared loader helper: replicates LK `0x50F5BAAC`
   (partition resolve, 512-byte header, container magic
   check, named sub-image extraction).
 - SCP load: partition `scp`, images
@@ -76,6 +86,24 @@ Must implement:
   27/18, MMIO `[0xFFFF10007018] |= 0x88001000`. Not a
   firmware load; the kernel loads WiFi/BT firmware later.
   Whether the kernel hard-fails without it is unproven.
+
+Still to do (hardware test, when the user says so):
+- Flash to `lk_b` by SSH, read back and verify the SHA.
+  Do not reboot unless the user says so.
+- Boot to U-Boot, pick Boot Android, capture serial.
+  The firmware loads log `LOKI FW:` lines. If a load
+  fails, the boot fails loudly there — that is the
+  intended behavior, and the log line says which load
+  and why.
+- If the modem does not come up, the image placement
+  (md1rom 0x8E000000, md1dsp 0x90000000, md1drdi
+  0x92000000) is the first suspect: it is inferred from
+  the trace, not proven from the md1rom CHECK_HEADER.
+- `sspm_set_fdt` equivalent (shared-RAM reservation +
+  `sspm_res_ram_start` DT property) is still undecided.
+- Whether the kernel overwrites the firmware regions:
+  the firmware regions are not yet in the kernel DT as
+  reserved-memory (except the consys carveouts).
 
 Can skip (LK itself does not do them):
 - CCU, APU, APUSYS_RV, ADSP, GPUEB, VCP loads: all stubs

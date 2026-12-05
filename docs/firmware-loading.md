@@ -1,9 +1,10 @@
 # Firmware loading — Advan X1 (MT6789)
 
-Status: investigation + hardware-proven SMC trace. Nothing
-implemented in U-Boot yet. This is what stock LK loads,
-and what U-Boot must reproduce, for firmware loading on
-the Advan X1.
+Status: implemented in U-Boot (2026-12-06, branch `loki`).
+`board/mediatek/mt6789/firmware.c` + `firmware.h`, wired into
+`boot_android_normal()` in `boot/bootmeth_android.c`, DT fixups
+in `ft_board_setup()`. Built and verified (pack + verify), not
+flashed, not run on hardware. See "U-Boot implementation" below.
 
 Source: stock LK disassembly, `lk.bin`, traced 2026-12-06.
 All VAs are `0xFFFF000050F…` (LK base `0xFFFF000050F00000`).
@@ -45,8 +46,41 @@ sub-image.
 
 Container magics: DT header `0xD7B7AB1E` (first word
 byte-reversed) or mkimg header `0x58881688`. Format: a
-MediaTek mkimg container holding named sub-images. The
-exact container layout was not fully decoded.
+MediaTek mkimg container holding named sub-images.
+
+Container layouts, decoded from the real partition images
+(slot A, `build/firmware/`, 2026-12-06). All four are mkimg,
+magic `0x58881688`, align 16, cert1/cert2 after each image.
+Header: magic@0, dsize@4, name@8 (32 bytes), maddr@40,
+ext magic `0x58891689`@48, hdr_size@52 (512), hdr_ver@56,
+img_type@60, img_list_end@64, align@68, dsize_ext@72,
+maddr_ext@76. Next offset = align_up(off + 512 + dsize,
+align).
+
+- `spmfw_a.img` (1 MiB): `spmfw` dsize 10403 (0x28a3),
+  maddr 0xffffffff; `cert1` 1709; `cert2` 982, list_end=1.
+- `scp_a.img` (6 MiB): `tinysys-scp-RV55_A` dsize 757973
+  (0xb90d5); `cert1`; `cert2`; `tinysys-scp-RV55_A_dram`
+  dsize 274496 (0x43040) — matches the SMC sub 1 size arg
+  exactly; `cert1`; `cert2`, list_end=1.
+- `dpm_a.img` (4 MiB): `dpmpm` dsize 15788 (0x3dac);
+  `cert1`; `cert2`; `dpmdm` dsize 132 (0x84); `cert1`;
+  `cert2`; `dpmpt` dsize 119376 (0x1d250, the debug-only
+  xfile dump, not loaded in normal boot); `cert1`;
+  `cert2`, list_end=1.
+- `md1img_a.img` (200 MiB partition, 60 MiB fetched — the
+  container walk completes inside the fetched range, ending
+  at ~52.6 MiB): `md1rom` dsize 20868176 (0x13e6c50),
+  img_type 0x1000000; `cert1md` 1753; `cert2`;
+  `md1drdi` dsize 501088 (0x7a560); `cert1`; `cert2`;
+  `md1dsp` dsize 6832412 (0x68411c); `cert1`; `cert2`;
+  `md1_filter` 10018 and six more `md1_filter_*` (9634
+  each, one 10018); `md1_emfilter` 2252;
+  `md1_mddbmeta` 528382; `md1_mddbmetaodb` 359951;
+  `md1_mddb` 15370253 (0xea880d); `md1_mdmlayout`
+  8034424 (0x7a9878); `md1_file_map` 612, list_end=1.
+  Only `md1rom`, `md1dsp`, `md1drdi` are loaded in normal
+  boot. The filters, mddb, mdmlayout, and file_map are not.
 
 U-Boot must reproduce this helper to load SCP, SPM,
 DPM, and modem images from their partitions.
@@ -60,14 +94,38 @@ go through it.
 - Partition: `scp`. Images: `tinysys-scp-RV55_A` and
   `tinysys-scp-RV55_A_dram`, 2 MB max each.
 - Load address: reserved DRAM mblock (`SCP-reserved`,
-  mapped by `vmm_alloc_physical`). Then the first 8 KB
-  of the RV55_A image are copied to SCP SRAM at
-  `0xFFFF10500000`, and words at +4…+28 are overwritten
-  with addresses, sizes, and flags.
+  mapped by `vmm_alloc_physical`). LK zeroes the SRAM
+  first (768 KiB, `scp_sramSize` 0xC0000), loads RV55_A
+  to the DRAM base and the dram image to DRAM base +
+  0x200000, duplicates the dram image at dram base +
+  round_up(dram size, 1024) (purpose unproven, possibly
+  the second hart — LK DTB says twohart = 1), then copies
+  the first 8 KB of the RV55_A image to SCP SRAM at
+  `0xFFFF10500000` and writes the info words below.
+- Info words, offsets from the SRAM base, from the
+  disassembly (LK 0x50F2779c onwards). The reset vector
+  (JAL, 0x03c0006f) at +0 is left alone. Corrected
+  2026-12-06: an earlier reading had these shifted by
+  one word (starting at +0, scpctl at +40). The
+  disassembly (`stp w8, w21, [x25]` with x25 = SRAM + 4)
+  settles it — they start at +4, and scpctl is at +44.
+  - +4: DRAM base `0xBF800000`
+  - +8: SRAM copy size `0x2000` (8192)
+  - +12: DRAM base + 0x2000 = `0xBF802000`
+  - +16: RV55_A size (757973), clamped to scp_sramSize
+  - +20: dram image base `0xBFA00000`
+  - +24: dram image size `0x43040`
+  - +28: dram end = dram base + round_up(dram size,
+    1024) = `0xBFA3400`
+  - +44: scpctl, 0 (no `scpctl` prop in the LK DTB node
+    `/soc/scp@10500000`; `scp_sramSize` is 0xC0000,
+    `status` is "okay", `core_nums` is 1)
 - Start: SMC `0xC200040F` with sub-commands 1, 3, 4, 5,
   plus direct register writes at `0xFFFF107A5080`. The
   meaning of each SMC sub-command is unproven. ATF-side
-  behavior is not visible in LK.
+  behavior is not visible in LK. The register writes run
+  between sub 3 and sub 4 (after a `dsb`): `[0] =
+  0x11111011`, `[+4] = 1`, `[+8] = 0`.
 - Hardware-proven SMC sequence (early ring, 2026-12-06,
   times in seconds from boot):
   - SEQ 62, t=6.7526: sub 2, a=(0x2, 0xBF800000,
@@ -81,11 +139,13 @@ go through it.
   - SEQ 69, t=6.7746: sub 0, a=(0x0, 0x8F000000,
     0x7A0000, 0x0). SCP shared RAM base `0x8F000000`,
     size `0x7A0000`.
-  - Order on hardware is sub 2, sub 1, sub 3, sub 4,
-    sub 5, then EMIMPU setup, then sub 0. All return
-    r=(0x0, 0x0).
-  - EMIMPU `0x82000415` calls run between the SCP subs
-    and after sub 0 (SEQ 67-68, 70-71).
+  - Order on hardware is sub 2, sub 1, sub 3, register
+    writes, sub 4, sub 5, EMIMPU pair (SEQ 67-68), sub 0,
+    EMIMPU pair (SEQ 70-71). All return r=(0x0, 0x0).
+    The EMIMPU calls are interleaved: two before sub 0,
+    two after. Args: (0, 0x600bf80, 0x100bfe0, 0xb6db6d),
+    (0, 0x600bf80, 0xbfe0, 0xb6d168), then (0, 0x7008f00,
+    0x1008f7a, 0xb6db6d), (0, 0x7008f00, 0x8f7a, 0xb6d168).
 - Gating: reads DT node `mediatek,scp`, props
   `scp_sramSize` and `scpctl`. If `scpctl` is 0, SCP is
   held in reset (writes 1 to `0xFFFF10730004` /
@@ -109,8 +169,17 @@ go through it.
 - Load address: 64 KB mblock reserved below `0x78000000`,
   named `SPM-reserved`, mapped as `vm-SPM-reserved`.
   Image is cache-cleaned after load. Magic checked as
-  `SPM2`/`SPM3`. Version string is extracted and written
-  into the DT as `spmfw_version`.
+  `SPM2`/`SPM3`: LK compares (first_u32 >> 1) against
+  0x29A82699, which accepts both (they differ only in
+  the low bit). The image magic is `SPM3` (first 4 bytes
+  `33 4d 50 53`, LE u32 `0x53504D33`). Version string is
+  extracted and written into the DT as `spmfw_version`.
+  This image's version is `pcm_suspend_moet_V14`, at
+  image offset 0x2874. LK's extractor (0x50F2B048) walks
+  the image's 64-byte records looking for an SPM2/SPM3
+  section header; U-Boot scans for the `pcm_suspend`
+  prefix instead and takes the printable run, which
+  yields the same string for this image.
 - Start: SMC `0x82000410(0xDA065731, 1, base, 0x10000)`
   to ATF. No SPM SRAM address appears in LK. What ATF
   does with this SMC is unproven.
@@ -135,15 +204,28 @@ go through it.
 - Partition: `dpm`. Images: `dpmpm` and `dpmdm`, 32 KB
   max each.
 - Load address: 64 KB reserved DRAM (`DPM-reserved`,
-  mapped as `vm-DPM-reserved`). SRAM is powered up first
-  (`wake_dpm_sram_up`: sets bit `0x10` in
-  `0xFFFF100063BC`, waits for bit 4, sets bit 1, clears
-  bit 0). Then `dpmpm` is copied to `0xFFFF10900000`
-  and `dpmdm` to `0xFFFF10920000`.
+  mapped as `vm-DPM-reserved`). The reservation base is
+  allocator-chosen in LK (mblock_alloc, 64 KiB, 4 KiB
+  align, no max) and unknowable here. LK loads `dpmpm`
+  to DRAM+0 and `dpmdm` to DRAM+0x8000. SRAM is powered
+  up first (`wake_dpm_sram_up` 0x50F41FCC: sets bit
+  `0x10` in `0xFFFF100063BC`, waits for bit 4, sets bit
+  1, clears bit 0). Then `dpmpm` is copied to
+  `0xFFFF10900000` and `dpmdm` to `0xFFFF10920000`.
   `0xFFFF10946004`/`+8` are cleared.
+- Size bit in `0x10940000`, from the dpmpm size (LK
+  0x50F15d9c onwards): if dpmpm is over 16 KiB, no bit;
+  if over 8 KiB, set bit `0x10000000`; else set bit
+  `0x20000000`. This image's dpmpm is 15788 bytes, so
+  bit `0x10000000`.
 - Start: set bit 0 of `0xFFFF10940000`. Direct register
   poke, not an ATF handoff. U-Boot can reproduce it
   exactly.
+- U-Boot difference: LK stages the images in the
+  reserved DPM DRAM mblock. The DRAM copy is redundant
+  after the SRAM copy (the firmware runs from SRAM), so
+  U-Boot stages in a heap buffer instead and needs no
+  DRAM reservation.
 - Why important: normal boot path, fatal on error, and
   nothing in LK suggests it is optional or debug-only.
   The debug-only DPM code is the separate `dpmpt` xfile
@@ -158,38 +240,75 @@ go through it.
   `0x50F5BAAC`.
 - Partition: `md1img` (one partition, three sub-images).
   Sub-images from the `.data` table at `0x50F810F0`:
-  `md1rom`, `md1dsp`, `md1drdi`. There is no separate
-  `modem` or `dsp` partition. Whether the `_a`/`_b`
-  suffix is applied to `md1img` in this path is unproven
-  (the `md1img_a` string and `get_suffix` usage are in
-  a different loader at `0x50F26E44`).
+  `md1rom` (type 1), `md1dsp` (type 2), `md1drdi`
+  (type 4), all from partition `md1img`. There is no
+  separate `modem` or `dsp` partition. The suffix is
+  applied to the partition name: U-Boot loads from the
+  active slot's partition (`md1img_a` on slot A), the
+  same way it loads the boot image. How LK applies the
+  suffix inside `0x50F5BAAC` is unproven, but the
+  partition to read is the slotted one.
 - Load address: no fixed immediate. Images go into a
   runtime-reserved 512 MiB region named `md_mem_usage`
   (size `0x20000000`). The VA/PA are chosen at runtime
   by the mblock allocator and only appear in the boot log.
+  The hardware trace puts the region at `0x8C000000`
+  (the lowest sub 3 region address) and the AP-MD shared
+  memory at `0xDC000000`.
+- Image placement (U-Boot, inferred, not proven): the
+  loader takes the image offsets from the md1rom
+  CHECK_HEADER region table (LK 0x50F1CEE4/0x50F1DC98),
+  which was not decoded. The trace's sub 3 regions are
+  32 MiB apart and each load image fits one region, so
+  U-Boot places md1rom at `0x8E000000`, md1dsp at
+  `0x90000000`, md1drdi at `0x92000000` (the first three
+  sub 3 region addresses, indices 0-2). The sub 0xC arg
+  `0x8E810000` lands inside md1rom at that placement,
+  which supports it. If the modem does not come up, the
+  placement is the first suspect.
 - Hardware-proven (early ring, 2026-12-06, SEQ 73-111,
   t=6.8697-6.8726):
   - SEQ 73: sub 1, a=(0x1, 0xDC000000, 0x0, 0x0).
     Modem region base `0xDC000000`.
   - SEQ 74: sub 2, a=(0x2, 0xDC000000, 0x0, 0x0).
+    Returns r=(0x761d474, 0x791e077) — a nonzero handle,
+    not an error. Do not fail on it.
   - SEQ 75-86: sub 3, with region addresses
     `0x8E000000`, `0x90000000`, `0x92000000`,
     `0x94000000`, `0x96000000`, `0x98000000`,
-    `0x9A000000`, `0x9C000000`, `0x8C000000`. These
-    are the modem sub-image regions (md1rom, md1dsp,
-    md1drdi, and the AP-MD shared memory).
+    `0x9A000000`, `0x9C000000`, then `0x8C000000`,
+    `0x8E000000`, `0x90000000`, `0x92000000` again.
+    Indices 0-7, then 4-7 again. The a4 arg is the
+    region index. The second group re-registers indices
+    4-7 at lower addresses; whether that is a second
+    domain or an overwrite is unproven. U-Boot replays
+    all twelve calls exactly.
   - SEQ 87: sub 0xC, a=(0xC, 0x0, 0x8E810000, 0x0).
   - SEQ 110: sub 8, a=(0x8, 0x0, 0x0, 0x0).
   - SEQ 111: sub 6, a=(0x6, 0x1, 0x0, 0x0). The modem
     release/start. This matches the LK trace:
     `ccci_let_md_go`, SMC `0xC200040B` with args 6, 1.
-  - EMIMPU `0x82000415` calls run after the modem subs
-    (SEQ 88-109), setting up the modem regions.
+  - EMIMPU `0x82000415` calls run between sub 0xC and
+    sub 8 (SEQ 88-109, 22 calls, 11 regions x 2), not
+    after the modem subs. Each region gets two calls:
+    the first with the 0x1000000 bit set in the size arg,
+    the second without, and a different permission word.
+    Full arg table is in `board/mediatek/mt6789/
+    firmware.c` (`md_emimpu`).
+  - The late EMIMPU calls (SEQ 132-137, 6 calls) run
+    after the modem sequence. U-Boot replays them at the
+    end of the firmware loads; their attribution is
+    unproven.
 - Start: MPU region setup, then `ccci_md_power_on`
-  `0x50F5E390` (SPM/MTCMOS writes at
-  `0xFFFF000010006000`/`8`), then `ccci_let_md_go`
+  `0x50F5E390`, then `ccci_let_md_go`
   `0x50F1EC70` (SMC `0xC200040B` with args 6, 1). That
   SMC is the actual release/start of the modem.
+  `ccci_md_power_on` writes `0x0B160001` to
+  `0xFFFF10006000`, then sets bit `0x200000` in
+  `0xFFFF10006008`. The full SMC sequence in
+  `ccci_let_md_go` is sub 1, sub 2, sub 3 (region
+  table), sub 0xC, EMIMPU setup, sub 8, sub 6 — not
+  just sub 6.
 - Format: two layers. Partition container (DT hdr
   `0xD7B7AB1E` or mkimg hdr `0x58881688`, size at offset
   +4). Modem check-header `CHECK_HEADER` v1/v3/v6
@@ -243,6 +362,21 @@ go through it.
 - Caveat: whether the kernel hard-fails, falls back, or
   merely misbehaves without it is unproven from `lk.bin`
   alone.
+- DT props, from the LK DTB (`lk_main_dtb`, node
+  `/soc/consys@18002000` and `/soc/wifi@18000000`).
+  Consys: `emi-size` 0x500000 (5 MiB), `emi-alignment`
+  0x1000000 (16 MiB), `emi-max-addr` 0x80000000.
+  WiFi: `emi-size` 0x600000 (6 MiB), `emi-alignment`
+  0x1000000, `emi-max-addr` 0xC0000000. `emi-addr` is
+  0x0 in the DTB; LK writes the allocated base back.
+- U-Boot carveout bases, in the free gap between the
+  SPM region end (0x78000000) and the modem region
+  start (0x8C000000): consys 5 MiB at `0x78000000`,
+  WiFi 6 MiB at `0x79000000`. Both are 16 MiB aligned
+  and below their emi-max-addr, and are validated
+  against the DT props at runtime. The kernel finds
+  them through `emi-addr` and the reserved-memory
+  nodes, not through fixed addresses.
 - Correction: there is no bare `consys` string in
   `lk.bin`. `0x50F7DACF` is the start of `consys_size`.
   Likewise `md1` is the start of `md1img`.
@@ -298,6 +432,57 @@ exists for them in this binary.
   DT handoff, the `sspm_set_fdt` reservation and
   `sspm_res_ram_start` property may need an equivalent,
   but that is a DT issue, not a firmware-load issue.
+
+## U-Boot implementation (2026-12-06)
+
+Code: `board/mediatek/mt6789/firmware.c` + `firmware.h`.
+Wiring: `loki_fw_load_all()` is called from
+`boot_android_normal()` in `boot/bootmeth_android.c`,
+after the DTBO overlay and before `bootm_boot_start()`.
+DT fixups (`loki_fw_dt_setup()`) run in `ft_board_setup()`
+in `board/mediatek/mt6789/mt6789.c`.
+
+Load order (stock LK `io_task_start` order): SCP, SPM,
+DPM, modem, then the late EMIMPU calls. Consys carveouts
+are DT fixup and run later, in `ft_board_setup`, when the
+kernel DT is prepared.
+
+Only on the Android path. U-Boot runs only when Vol Down
+is held (the intercept); the mainline path never calls
+`boot_android_normal`. A stealth boot goes to stock LK,
+which loads the firmware itself. A missing partition or
+image fails the boot loudly, before the kernel starts
+without its firmware. Nothing is silent or optional.
+
+The SMC helper reuses U-Boot's `smc_call` (the same
+mechanism `sec.c` uses). No new SMC caller was written.
+Sec files, Kconfig, the packer, and `cmd/sec.c` were not
+touched.
+
+U-Boot memory map: the firmware DRAM windows are
+deliberately unmapped in U-Boot's `mem_map`
+(`arch/arm/mach-mediatek/mt6789/init.c` — the
+0x70000000..0xFDFFFFFF windows are left unmapped so
+speculative accesses cannot trigger bus firewall
+SErrors). The MMIO window (0x0..0x20000000) is mapped,
+so the SRAM and control register pokes work directly.
+Before writing a firmware DRAM window, the loader maps
+it with `mmu_map_region()` as Normal memory (the same
+mechanism simplefb uses for the framebuffer). The kernel
+builds its own page tables; the mapping is only for the
+load. Windows mapped: SCP DRAM 0xBF800000 (6 MiB), SPM
+0x77FF0000 (64 KiB), modem 0x8C000000 (512 MiB). The DPM
+needs no DRAM mapping (heap staging, SRAM copies). The
+consys carveouts need no mapping (DT reservation only,
+the kernel maps them).
+
+What is implemented, and what it can skip, is now:
+**Implemented:** items 1-6 below (SCP, SPM, DPM, modem,
+consys carveouts, shared loader helper). Item 7
+(`sspm_set_fdt` equivalent) is still open.
+**Skipped, as before:** CCU/APU/APUSYS_RV/ADSP/GPUEB/VCP
+stubs, MCUPM load, SSPM load, fastboot modem probe, AEE
+crash dumps, TEE load.
 
 ## What U-Boot must implement, and what it can skip
 
@@ -382,17 +567,40 @@ would not appear here. That is expected, not a gap.
   with each sub-command is still unproven.
 - What ATF does with SPM SMC `0x82000410` — no SPM SRAM
   address appears in LK.
-- Runtime addresses are allocator-chosen on stock LK,
-  but the hardware values are now known from the trace
-  and can be used as U-Boot reservation targets: SCP
-  DRAM `0xBF800000` (6 MiB), SCP SRAM `0xBFA00000`
-  (`0x43040`), SCP shared RAM `0x8F000000` (`0x7A0000`),
-  SPM `0x77FF0000` (64 KiB), modem region `0xDC000000`.
-  U-Boot must reserve equivalent regions. Whether to
-  hardcode these hardware-proven addresses or allocate
-  dynamically and use the same SMC args is a decision
-  for the implementation.
-  The fixed addresses that are proven: SCP SRAM
+- Modem image placement: inferred from the trace (see
+  Modem section), not proven from the md1rom
+  CHECK_HEADER region table. If the modem does not come
+  up, the placement is the first suspect. The
+  CHECK_HEADER layout (magic, header_verno, region
+  table) was not decoded.
+- The second sub 3 group (indices 4-7 re-registered at
+  lower addresses): second domain or overwrite, unproven.
+- The late EMIMPU calls (SEQ 132-137): attribution
+  unproven (they may belong to a later LK stage, not the
+  modem load). Args are exact from the trace.
+- Which DT node LK writes `spmfw_version` into is
+  unproven. U-Boot tries the SPM node by compatible,
+  then the root.
+- Whether the kernel hard-fails without the consys
+  carveouts or the `sspm_res_ram_start` property.
+- Who loads MCUPM and SSPM (preloader, ATF, or kernel).
+- Exact position of `io_task_start` in the boot order
+  relative to the `mt_boot` app, and the identity of
+  boot mode 2 (the skip condition).
+- Whether the kernel overwrites the firmware regions.
+  U-Boot maps them only for the load; the kernel builds
+  its own page tables. The firmware regions are not yet
+  in the kernel DT as reserved-memory (except the
+  consys carveouts). If the kernel allocates over SCP
+  DRAM, SPM, or the modem region, the firmware breaks.
+  This needs a reserved-memory decision.
+
+Resolved by the implementation (2026-12-06):
+- Runtime addresses: U-Boot hardcodes the
+  hardware-proven addresses (SCP DRAM `0xBF800000`,
+  SPM `0x77FF0000`, modem region `0x8C000000`, AP-MD
+  smem `0xDC000000`) and uses the same SMC args. The
+  fixed addresses that are proven: SCP SRAM
   `0xFFFF10500000`, DPM SRAM `0xFFFF10900000` /
   `0xFFFF10920000`, DPM control `0xFFFF10940000`, DPM
   SRAM power `0xFFFF100063BC`, modem MTCMOS
@@ -400,14 +608,22 @@ would not appear here. That is expected, not a gap.
   SCP regs `0xFFFF107A5080`, SPM region below
   `0x78000000`. Note LK's `0xFFFF…` prefix is its VA
   mapping; the physical addresses are the low parts.
-- Whether the `_a`/`_b` suffix is applied to `md1img`
-  in the `platform_load_modem` path.
-- Whether the kernel hard-fails without the consys
-  carveouts or the `sspm_res_ram_start` property.
-- Who loads MCUPM and SSPM (preloader, ATF, or kernel).
-- Exact position of `io_task_start` in the boot order
-  relative to the `mt_boot` app, and the identity of
-  boot mode 2 (the skip condition).
+  U-Boot uses physical addresses.
+- The `_a`/`_b` suffix: U-Boot loads from the active
+  slot's partition (`scp_a`, `spmfw_a`, `dpm_a`,
+  `md1img_a` on slot A), the same way it loads the boot
+  image. How LK applies the suffix inside `0x50F5BAAC`
+  is still unproven.
+- SCP info words: corrected from the disassembly (start
+  at +4, scpctl at +44). The dram image is duplicated
+  at dram base + round_up(dram size, 1024); purpose
+  unproven, possibly the second hart.
+- DPM size bit: from the dpmpm size (15788 bytes → bit
+  `0x10000000`). DPM DRAM staging is a heap buffer in
+  U-Boot, not a reserved mblock.
+- MTCMOS power-on values: `0x0B160001` to `0x10006000`,
+  bit `0x200000` in `0x10006008`.
+- Consys DT props and carveout bases: see Consys section.
 
 ## Relationship to Loki sec
 
