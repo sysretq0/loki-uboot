@@ -21,7 +21,7 @@ Menu and chainload only. No firmware in v1.
 The menu is U-Boot itself. There is no separate Loki TUI.
 When Loki intercepts, it enters U-Boot, and U-Boot shows
 its own boot menu, `bootmenu -1`, with Boot Mainline Linux,
-Boot UEFI, USB Fastboot, USB Serial Console, Reboot, Power Off.
+Boot UEFI, USB Fastboot, USB Serial Console, Reboot, Power Off, Loki Firmware.
 See `include/configs/mt6789.h`.
 
 - No `loki_sec` (EL3).

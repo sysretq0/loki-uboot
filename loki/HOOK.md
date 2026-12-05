@@ -22,7 +22,7 @@ The hook does not decide. Loki decides. The hook only loads Loki.
   There is no separate Loki menu. Do not add a Loki TUI.
   U-Boot menu, in `include/configs/mt6789.h`: `bootmenu -1`,
   Boot Mainline Linux, Boot UEFI, USB Fastboot, USB Serial
-  Console, Reboot, Power Off.
+  Console, Reboot, Power Off, Loki Firmware.
 
 ## Alternative, earlier hook
 

@@ -13,7 +13,7 @@
  *     U-Boot starts, and its own boot menu is the menu.
  *     See include/configs/mt6789.h: BOOTCOMMAND="run menucmd",
  *     bootmenu -1, with Boot Mainline Linux, Boot UEFI,
- *     USB Fastboot, USB Serial Console, Reboot, Power Off.
+ *     USB Fastboot, USB Serial Console, Reboot, Power Off, Loki Firmware.
  *
  * There is no separate Loki menu. The menu is U-Boot itself.
  * Do not add a Loki TUI. If U-Boot is entered, its bootmenu

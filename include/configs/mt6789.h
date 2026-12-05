@@ -54,6 +54,9 @@
 		"echo USB CDC-ACM console active (run menucmd to return)\0" \
 	"bootmenu_4=Reboot=reset\0" \
 	"bootmenu_5=Power Off=poweroff\0" \
+	"bootmenu_6=Loki Firmware=" \
+		"echo Loki firmware (sec/hyp/init) is not built yet; " \
+		"pause; run menucmd\0" \
 	"bootmenu_delay=-1\0"
 
 #endif /* __MT6789_H */
