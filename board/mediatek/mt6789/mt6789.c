@@ -14,6 +14,7 @@
 #include <asm/arch/mt6789.h>
 #include <asm/io.h>
 #include <linux/libfdt.h>
+#include "firmware.h"
 #if IS_ENABLED(CONFIG_LOKI_SEC)
 #include "sec.h"
 #endif
@@ -110,6 +111,18 @@ int board_fix_fdt(void *rw_fdt_blob)
  */
 int ft_board_setup(void *blob, struct bd_info *bd)
 {
+	int ret;
+
+	/*
+	 * Loki firmware DT fixups: spmfw_version, the consys and
+	 * WiFi EMI carveouts, and the consys MMIO bit. Runs on every
+	 * bootm path, but is a no-op when the DT has no consys/wifi
+	 * nodes and SPM was not loaded (e.g. the mainline path).
+	 */
+	ret = loki_fw_dt_setup(blob);
+	if (ret)
+		return ret;
+
 #if IS_ENABLED(CONFIG_LOKI_SEC)
 	int parent, node;
 	fdt32_t reg[4];

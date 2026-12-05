@@ -37,7 +37,9 @@
 #include <blk.h>
 #include <cpu_func.h>
 #include <errno.h>
+#include <fdt_support.h>
 #include <linux/kernel.h>
+#include <linux/libfdt.h>
 #include <linux/string.h>
 #include <log.h>
 #include <malloc.h>
@@ -870,5 +872,173 @@ int loki_fw_load_modem(const char *slot)
 
 	log_info("LOKI FW: modem loaded (md1rom %d, md1dsp %d, md1drdi %d bytes)\n",
 		 rom_size, dsp_size, drdi_size);
+	return 0;
+}
+
+/*
+ * Consys carveouts and the SPM version, DT work. Stock LK
+ * consys_init 0x50F342F8 is an FDT hook: it reads emi-size,
+ * emi-alignment, and emi-max-addr from the kernel DT, reserves
+ * the EMI carveouts, writes the base back as emi-addr, and
+ * protects them with EMI MPU regions 27 (consys) and 18 (wifi).
+ * LK loads no consys firmware; the WiFi/BT firmware is loaded
+ * later by the kernel. This is DT fixup, not a load.
+ *
+ * The carveout bases are in the free gap between the SPM region
+ * end (0x78000000) and the modem region start (0x8C000000).
+ * They are validated against the DT props at runtime (alignment
+ * and emi-max-addr); a base that does not fit fails loudly.
+ * The kernel finds the carveouts through emi-addr and the
+ * reserved-memory nodes, not through fixed addresses, so the
+ * exact bases only need to be free and valid.
+ */
+#define CONSYS_EMI_BASE		0x78000000UL
+#define WIFI_EMI_BASE		0x79000000UL
+#define CONSYS_MMIO_SET	0x10007018UL
+#define CONSYS_MMIO_SET_BITS	0x88001000U
+
+static int fw_consys_carveout(void *blob, const char *path,
+			      const char *fallback, const char *resv_name,
+			      u64 base, bool is_wifi)
+{
+	int node, parent, resv;
+	const fdt32_t *prop;
+	int len;
+	u32 size, align, max_addr;
+	fdt32_t reg[4];
+	unsigned int phandle;
+
+	node = fdt_path_offset(blob, path);
+	if (node < 0 && fallback)
+		node = fdt_path_offset(blob, fallback);
+	if (node < 0)
+		return 0;	/* node absent (e.g. mainline DT), skip */
+
+	prop = fdt_getprop(blob, node, "emi-size", &len);
+	if (!prop || len < 4)
+		return 0;	/* no carveout props, skip */
+	size = fdt32_to_cpu(prop[0]);
+
+	prop = fdt_getprop(blob, node, "emi-alignment", &len);
+	align = (prop && len >= 4) ? fdt32_to_cpu(prop[0]) : 0x1000000;
+
+	prop = fdt_getprop(blob, node, "emi-max-addr", &len);
+	max_addr = (prop && len >= 4) ? fdt32_to_cpu(prop[0]) : 0xffffffff;
+
+	if (!align || base % align || base + size > max_addr ||
+	    base + size < base) {
+		log_err("LOKI FW: consys %s base 0x%llx does not fit (size 0x%x, align 0x%x, max 0x%x)\n",
+			path, base, size, align, max_addr);
+		return -EINVAL;
+	}
+
+	/* Write the base back as emi-addr, as LK does. */
+	if (fdt_setprop_u32(blob, node, "emi-addr", (u32)base) < 0)
+		return -ENOSPC;
+
+	/* Reserved-memory node, no-map, so the kernel does not
+	 * allocate the carveout. */
+	parent = fdt_find_or_add_subnode(blob, 0, "reserved-memory");
+	if (parent < 0)
+		return parent;
+	fdt_setprop_u32(blob, parent, "#address-cells", 2);
+	fdt_setprop_u32(blob, parent, "#size-cells", 2);
+	fdt_setprop_empty(blob, parent, "ranges");
+
+	resv = fdt_add_subnode(blob, parent, resv_name);
+	if (resv < 0)
+		return resv;
+	reg[0] = cpu_to_fdt32(0);
+	reg[1] = cpu_to_fdt32((u32)base);
+	reg[2] = cpu_to_fdt32(0);
+	reg[3] = cpu_to_fdt32(size);
+	if (fdt_setprop(blob, resv, "reg", reg, sizeof(reg)) < 0)
+		return -ENOSPC;
+	fdt_setprop_empty(blob, resv, "no-map");
+
+	/*
+	 * The WiFi carveout is a shared DMA pool. LK pre-allocates
+	 * a phandle for the reserved-memory node; point the WiFi
+	 * node's memory-region at it so the kernel DMA code finds
+	 * the pool. If the phandle cannot be created, the emi-addr
+	 * above is still the primary mechanism, so warn and continue.
+	 */
+	if (is_wifi) {
+		phandle = fdt_create_phandle(blob, resv);
+		if (!phandle) {
+			log_warning("LOKI FW: no phandle for %s\n",
+				    resv_name);
+		} else if (fdt_setprop_u32(blob, node, "memory-region",
+					   phandle) < 0) {
+			log_warning("LOKI FW: cannot set memory-region for %s\n",
+				    resv_name);
+		}
+	}
+
+	log_info("LOKI FW: %s EMI carveout 0x%llx + 0x%x\n",
+		 path, base, size);
+	return 1;	/* one carveout done */
+}
+
+static int fw_spm_version_dt(void *blob)
+{
+	const char *ver = loki_fw_spm_version();
+	int node;
+
+	if (!ver)
+		return 0;	/* SPM not loaded (e.g. mainline path) */
+
+	/*
+	 * Which DT node LK writes spmfw_version into is unproven
+	 * (the extractor 0x50F2B048's target node was not
+	 * determined). Try the SPM node by compatible, then fall
+	 * back to the root. The version is informational; a missing
+	 * node is a warning, not a failure.
+	 */
+	node = fdt_node_offset_by_compatible(blob, -1,
+					     "mediatek,mt6789-spm");
+	if (node < 0)
+		node = fdt_node_offset_by_compatible(blob, -1,
+						     "mediatek,spm");
+	if (node < 0)
+		node = 0;
+	if (fdt_setprop_string(blob, node, "spmfw_version", ver) < 0) {
+		log_warning("LOKI FW: cannot write spmfw_version\n");
+		return 0;
+	}
+	return 0;
+}
+
+int loki_fw_dt_setup(void *blob)
+{
+	int ret, done = 0;
+
+	ret = fw_spm_version_dt(blob);
+	if (ret)
+		return ret;
+
+	ret = fw_consys_carveout(blob, "/soc/consys", NULL,
+				 "consys_emi_reserved", CONSYS_EMI_BASE,
+				 false);
+	if (ret < 0)
+		return ret;
+	done += ret;
+
+	ret = fw_consys_carveout(blob, "/soc/wifi", "/wifi",
+				 "shared-dma-pool_wifi-reserve-memory_dma",
+				 WIFI_EMI_BASE, true);
+	if (ret < 0)
+		return ret;
+	done += ret;
+
+	/*
+	 * LK consys_init sets this bit on entry, before the DT work.
+	 * Only if a carveout was done (the DT has consys/wifi); the
+	 * mainline path, which has no such nodes, is unaffected.
+	 */
+	if (done)
+		writel(readl(CONSYS_MMIO_SET) | CONSYS_MMIO_SET_BITS,
+		       CONSYS_MMIO_SET);
+
 	return 0;
 }

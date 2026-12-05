@@ -96,4 +96,18 @@ int loki_fw_load_dpm(const char *slot);
  */
 int loki_fw_load_modem(const char *slot);
 
+/*
+ * loki_fw_dt_setup - firmware DT fixups, called from
+ * ft_board_setup before the kernel boots.
+ *
+ * Writes spmfw_version into the DT (from the loaded spmfw image,
+ * if SPM was loaded), reserves the consys and WiFi EMI carveouts
+ * from the kernel DT props, writes emi-addr back, and sets the
+ * consys MMIO bit. DT fixup, not a load. A DT without the
+ * consys/wifi nodes (e.g. mainline) is a no-op. Returns 0 or a
+ * negative errno; a carveout base that does not fit the DT props
+ * fails loudly.
+ */
+int loki_fw_dt_setup(void *blob);
+
 #endif /* __MT6789_FIRMWARE_H */
