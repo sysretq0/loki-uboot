@@ -7,14 +7,20 @@
  * payload/loki/storage.c, loki_load_verified_subpart().
  *
  * v1 only: no TUI, no sec/hyp, no stock firmware load.
- * It reads the active slot from LK's own get_suffix(),
- * like original Loki, then the plain `lk` partition.
+ * It reads the active slot from the misc BCB, the way
+ * stock LK does it: by priority, not by the suffix
+ * field. Stock LK reads 32 bytes at BCB offset 2048,
+ * checks the BCAB magic, and picks the slot with the
+ * higher priority. The suffix field is only a label.
+ * The old parser read 4096 bytes at offset 0 into a
+ * 4096-byte stack buffer and read the suffix field.
+ * That failed on hardware. The fixed parser reads 32
+ * bytes at offset 2048 into a 32-byte buffer and
+ * compares priorities, exactly like stock LK.
+ * After the slot, it tries the plain `lk` partition.
  * It never tries the other slot: each slot is
  * self-contained, loading the other slot's payload would
  * boot the wrong slot's U-Boot.
- * Test build: get_suffix replaces the stub's own misc
- * BCB parse, to find out whether that BCB read is what
- * breaks the load. The BCB parser is in git history.
  * It finds the `loki` subpartition by walking the mkimg
  * container by name, like loki-bootloader. The offset is
  * computed by the packer, it is not a board fact. A fixed
@@ -142,23 +148,54 @@ static uint32_t stub_crc32(const uint8_t *data, uint32_t len)
 	return ~crc;
 }
 
-typedef const char *(*lk_get_suffix_fn)(void);
-
-/* Test build: get the active slot from LK itself, like
- * original Loki, instead of parsing the misc BCB in the
- * stub. get_suffix reads the BCB itself and returns "_a"
- * or "_b". If it returns nothing usable, the caller tries
- * plain `lk` only. It never guesses a slot. The BCB
- * parser this replaces is in git history (commit
- * 64d176639eb and earlier). */
-static int loki_stub_get_slot(char *suffix_out)
+/* The active slot, the way stock LK does it: by priority,
+ * not by the suffix field. Stock LK's own get_suffix()
+ * reads 32 bytes at BCB offset 2048, checks the BCAB
+ * magic, and returns the suffix of the slot with the
+ * higher priority. The expdb says it plainly:
+ * "boot_ctrl magic number is match, compare priority
+ * 15, 7". The suffix field at offset 2048 is only a
+ * label; the priority decides. This parser matches
+ * that shape exactly.
+ *
+ * The old parser failed because it read 4096 bytes at
+ * offset 0 into a 4096-byte stack buffer, and read the
+ * suffix field. get_suffix reads 32 bytes at offset
+ * 2048 into a small buffer. That is the difference.
+ * The old parser is in git history (64d176639eb). */
+static int loki_stub_read_bcb_slot(char *suffix_out)
 {
-	lk_get_suffix_fn fn = (lk_get_suffix_fn)LOKI_LK_GET_SUFFIX;
-	const char *s = fn();
-	if (!s || s[0] != '_' || (s[1] != 'a' && s[1] != 'b') || s[2] != '\0')
+	lk_bio_open_fn fn_open = (lk_bio_open_fn)LOKI_LK_BIO_OPEN_BY_LABEL;
+	lk_bio_read_fn fn_read = (lk_bio_read_fn)LOKI_LK_BIO_READ;
+	lk_bio_close_fn fn_close = (lk_bio_close_fn)LOKI_LK_BIO_CLOSE;
+	uint8_t buf[32];
+	void *dev = fn_open("misc");
+	if (!dev)
 		return -1;
+	if (fn_read(dev, buf, 2048, sizeof(buf)) != (long)sizeof(buf)) {
+		fn_close(dev);
+		return -1;
+	}
+	fn_close(dev);
+	uint32_t magic = *(uint32_t *)(buf + 4);
+	if (magic != 0x42414342U)
+		return -1;
+	if (buf[8] != 1)
+		return -1;
+	uint32_t crc_stored = *(uint32_t *)(buf + 28);
+	uint32_t crc = stub_crc32(buf, 28);
+	if (crc != crc_stored)
+		return -1;
+	/* Slot A priority is the halfword at buf+12, slot B
+	 * at buf+14. Low 4 bits are the priority, next 3 are
+	 * tries remaining, bit 7 is successful boot. The
+	 * higher priority wins. On a tie, _a wins, the same
+	 * as stock LK: it returns table[0] ("_a") unless A
+	 * priority is strictly less than B priority. */
+	uint16_t pri_a = *(uint16_t *)(buf + 12) & 0xf;
+	uint16_t pri_b = *(uint16_t *)(buf + 14) & 0xf;
 	suffix_out[0] = '_';
-	suffix_out[1] = s[1];
+	suffix_out[1] = (pri_a < pri_b) ? 'b' : 'a';
 	suffix_out[2] = '\0';
 	return 0;
 }
@@ -169,7 +206,7 @@ int loki_stub_load_loki(uint8_t *dst, uint32_t max_sz,
 	char suffix[3];
 	const char *parts[2];
 	int nparts;
-	if (loki_stub_get_slot(suffix) == 0) {
+	if (loki_stub_read_bcb_slot(suffix) == 0) {
 		parts[0] = (suffix[1] == 'b') ? "lk_b" : "lk_a";
 		parts[1] = "lk";
 		nparts = 2;

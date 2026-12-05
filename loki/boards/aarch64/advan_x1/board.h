@@ -102,13 +102,16 @@
 
 /* LK get_suffix, const char *get_suffix(void), "_a" or "_b".
  * Verified in stock lk.img: real function at 0x50F14690. It
- * reads the BCB itself, checks the BCAB magic 0x42414342,
- * and returns a pointer to the suffix string from a table
- * in LK .rodata. Same address in original Loki and
- * loki-bootloader board files. This is how original Loki
- * got the active slot. Test build: use it instead of
- * parsing the misc BCB in the stub, to find out whether
- * the stub's own BCB read is what breaks the load. */
+ * reads the BCB itself, checks the BCAB magic, compares
+ * the two slot priorities, and returns the suffix of the
+ * higher-priority slot from a table in LK .rodata. Same
+ * address in original Loki and loki-bootloader board
+ * files. The stub used it in a test build and it worked,
+ * which proved the stub's own BCB parser was the problem.
+ * The stub now uses the fixed BCB parser, which matches
+ * get_suffix's shape: 32 bytes at offset 2048, priority,
+ * not the suffix field. get_suffix stays here as the
+ * reference for what stock LK does. */
 #define LOKI_LK_DETECT_KEY		0xFFFF000050F5B940UL
 #define LOKI_LK_GET_SUFFIX		0xFFFF000050F14690UL
 
