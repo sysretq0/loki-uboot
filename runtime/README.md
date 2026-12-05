@@ -1,0 +1,135 @@
+# Loki runtime CLI (sec only)
+
+Static C++ binary `loki` for the Loki U-Boot fork. It inspects
+Loki sec (EL3), dumps the SMC trace ring, and manages the
+persistent sec config. It runs on mainline Linux (with
+`/dev/mem`) and on Android (without `/dev/mem`, from a saved
+ring file).
+
+This fork has sec only. Hyp, init, pmsg, mmio, logs, collect,
+dtsmap, and the rest of old Loki are retired and not ported.
+
+## Build
+
+```sh
+cd runtime
+make                # host build -> build/bin/host/loki
+make ARCH=aarch64   # needs aarch64-linux-gnu-g++ in PATH
+```
+
+The binary is static (`-static`, no dynamic dependencies), so
+the same binary runs on the phone's mainline Linux and on
+Android. The host build is for testing help and argument
+parsing on this VM; the phone needs the aarch64 build.
+
+## Use
+
+```sh
+loki                              # full help
+loki sec                          # sec subsystem help
+loki sec status                   # hook, tracing, rings, config
+loki sec config show              # persistent config in `para`
+loki sec config on                # enable sec persistently
+loki sec config off               # disable sec persistently
+loki sec smc dump                 # early ring, then last 16 continuous
+loki sec smc dump secure          # only secure-world SMCs (NS flag clear)
+loki sec smc dump normal          # only normal-world SMCs (NS flag set)
+loki sec smc dump --tail 50       # last 50 continuous-ring records
+loki sec smc dump --all           # all continuous-ring records
+loki sec smc dump --follow        # stream new records until Ctrl+C
+loki sec smc dump --file ring.bin # dump a saved ring file
+loki sec smc save ring.bin        # save the live ring to a file
+```
+
+Global options go before the command:
+
+```sh
+loki --dev /dev/block/by-name/para sec config show
+loki --ring-phys 0xBFF40000 sec smc dump
+loki --cntfrq 13000000 sec smc dump
+```
+
+Exit codes: 0 success, 1 runtime error (cannot read ring,
+cannot find `para`), 2 usage error (unknown command or bad
+argument).
+
+## Ring layout
+
+512 KiB at physical address 0xBFF40000, ends at 0xBFFC0000,
+before the ATF log at 0xC0000000, no overlap.
+
+- Early ring: 64 KiB at ring base. 1023 records. Frozen after
+  early boot. Holds the firmware loading SMCs (SCP, SPM,
+  modem). Never overwritten.
+- Continuous ring: 448 KiB at ring base + 64 KiB. 7167 records.
+  Circular. Always recording. Overwrites the oldest entries.
+
+Each record is 64 bytes: cntpct (u64), fid (u32), cpu (u16),
+flags (u16), a1..a4 (u64), r0, r1 (u64). The flags field has
+the NS flag at bit 2: 1 is normal world (EL1/EL2, U-Boot and
+the kernel), 0 is secure world (EL3, TEE). The EARLY flag is
+bit 3. The header is 64 bytes: magic "SMCL" (0x4C434D53),
+version 1, capacity, rec_size 64, write_seq, filter_mask,
+flags, boot_cntpct.
+
+Sec tracing is for timing: when SMCs happen, in what order.
+That is how firmware loading is debugged. The output format
+matches the U-Boot `sec ring` command, so a ring dumped here
+lines up with one dumped in U-Boot.
+
+## Persistent config (`para`)
+
+Sec config lives in the `para` partition (GPT partition 3,
+512 KiB), at offset 0. 24 bytes:
+
+| offset | field       | value                          |
+|--------|-------------|--------------------------------|
+| 0      | magic       | "LKE3" (0x33454B4C)            |
+| 4      | version     | 1                              |
+| 8      | enabled     | 0 or 1                         |
+| 12     | filter_mask | default 0x9 (skip LPM + PSCI)  |
+| 16     | flags       | 0                              |
+| 20     | crc32       | IEEE CRC32 over the first 20 bytes |
+
+`loki sec config on/off` writes this config. It is the
+manual boot_para write. The U-Boot menu does not write it;
+the menu toggles are in memory only. The config takes effect
+on the next boot: U-Boot reads it early and enables tracing
+before firmware loading, so the early SMCs are captured.
+
+This location is temporary until the boot_para vfat image
+exists. The full boot_para format is a later phase.
+
+## Android without /dev/mem
+
+Android has no `/dev/mem`. The CLI cannot read the live ring
+on Android. The flow is:
+
+1. On mainline Linux (with `/dev/mem`), save the ring:
+   `loki sec smc save ring.bin`
+2. Copy `ring.bin` to the Android device.
+3. On Android, dump the file:
+   `loki sec smc dump --file ring.bin`
+
+`status` and `smc save` need the live ring and do not work
+on Android. `config show/on/off` work on Android: they read
+and write the `para` block device, not `/dev/mem`. `smc dump
+--file` works on Android.
+
+The U-Boot `sec save` command (saving the ring from U-Boot)
+does not exist yet. When it does, it will write the ring to
+a file or partition U-Boot can reach, and the same `--file`
+flow applies.
+
+## What is not implemented
+
+- Hyp, init, pmsg, mmio, logs, collect, dtsmap, fwmap, crash,
+  spm, sramrom, tee_scan, Stage-2 commands. Sec only.
+- `sec status` cannot tell tracing on/off directly: userspace
+  cannot issue SMCs. It reads write_seq twice; if it advances,
+  the hook is logging. If the ring is empty, status says so.
+- The ring base 0xBFF40000 and the 512 KiB size are
+  provisional. Whether that region is free DRAM on the phone
+  is unproven until tested on hardware.
+- The hook has never run on hardware. Whether the early ring
+  captures the SCP, SPM, and modem SMCs is unproven.
