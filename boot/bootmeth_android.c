@@ -57,16 +57,21 @@ struct android_priv {
 
 static int android_check(struct udevice *dev, struct bootflow_iter *iter)
 {
-	/* This only works on mmc devices */
-	if (bootflow_iter_check_mmc(iter))
-		return log_msg_ret("mmc", -ENOTSUPP);
+	/*
+	 * This only works on a block device. The old code
+	 * required MMC, but this phone is UFS on SCSI, so
+	 * the MMC gate rejected the only disk that has
+	 * Android on it. Accept any block device.
+	 */
+	if (bootflow_iter_check_blk(iter))
+		return log_msg_ret("blk", -ENOTSUPP);
 
 	/*
 	 * This only works on whole devices, as multiple
 	 * partitions are needed to boot Android
 	 */
 	if (iter->part != 0)
-		return log_msg_ret("mmc part", -ENOTSUPP);
+		return log_msg_ret("blk part", -ENOTSUPP);
 
 	return 0;
 }
@@ -224,15 +229,24 @@ static int android_read_bootflow(struct udevice *dev, struct bootflow *bflow)
 	bflow->state = BOOTFLOWST_MEDIA;
 
 	/*
-	 * bcb_find_partition_and_load() will print errors to stdout
-	 * if BCB_PART_NAME is not found. To avoid that, check if the
+	 * bcb_load() will print errors to stdout if the BCB
+	 * cannot be read. To avoid that, check if the
 	 * partition exists first.
 	 */
 	ret = part_get_info_by_name(desc, BCB_PART_NAME, &misc);
 	if (ret < 0)
 		return log_msg_ret("part", ret);
 
-	ret = bcb_find_partition_and_load("mmc", desc->devnum, BCB_PART_NAME);
+	/*
+	 * The old code called bcb_find_partition_and_load
+	 * with "mmc", which fails on this phone because
+	 * there is no MMC, only UFS on SCSI. The misc
+	 * partition was already found by name just above,
+	 * so load the BCB from it directly, with the
+	 * descriptor we already have. This is
+	 * interface-agnostic.
+	 */
+	ret = bcb_load(desc, &misc);
 	if (ret < 0)
 		return log_msg_ret("bcb load", ret);
 

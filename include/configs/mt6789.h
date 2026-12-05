@@ -62,6 +62,24 @@
  * bio_read, so it loads the lk partition for the actual
  * slot, not a guess.
  */
+/*
+ * Android boot load addresses, verified on the phone
+ * 2026-12-06 with /proc/iomem and by reading boot_a
+ * and vendor_boot_a directly. The boot image is v4,
+ * GKI split: boot holds kernel + boot ramdisk, vendor
+ * boot holds vendor ramdisk + DTB + bootconfig. The
+ * kernel is gzip, the ramdisks are LZ4. There is no
+ * MTK header on the kernel or ramdisk, so U-Boot does
+ * not need MTK header stripping. loadaddr holds the
+ * boot image, 0x4c000000, in System RAM
+ * 48402000-506fffff. vendor_boot_comp_addr_r holds
+ * vendor_boot for decompression, 0x50f00000, in System
+ * RAM 50f00000-6fffffff. 0x50000000 was tried first
+ * but it spans a reserved gap at 50700000-50efffff,
+ * so it is not safe. Both sit below U-Boot at
+ * 0x60000000 and clear of the kernel at 0x40000000
+ * and the DTB at 0x47c80000.
+ */
 #define CFG_EXTRA_ENV_SETTINGS \
 	"stdin=serial,button-kbd\0" \
 	"stdout=serial,vidconsole\0" \
@@ -77,6 +95,8 @@
 	"kernel_comp_size=0x02000000\0" \
 	"fit_addr_r=0x68000000\0" \
 	"ramdisk_addr_r=0x6b000000\0" \
+	"loadaddr=0x4c000000\0" \
+	"vendor_boot_comp_addr_r=0x50f00000\0" \
 	"menucmd=bcb ab_select android_slot scsi 2#misc --no-dec; bootmenu -1\0" \
 	"bootmenu_0=Boot Android=" \
 		"bootmeth order android; " \
