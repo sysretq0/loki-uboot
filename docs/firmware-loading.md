@@ -1,17 +1,24 @@
 # Firmware loading — Advan X1 (MT6789)
 
-Status: investigation only. Nothing implemented. This is
-what stock LK loads, and what U-Boot must reproduce, for
-firmware loading on the Advan X1.
+Status: investigation + hardware-proven SMC trace. Nothing
+implemented in U-Boot yet. This is what stock LK loads,
+and what U-Boot must reproduce, for firmware loading on
+the Advan X1.
 
 Source: stock LK disassembly, `lk.bin`, traced 2026-12-06.
 All VAs are `0xFFFF000050F…` (LK base `0xFFFF000050F00000`).
 Proven means verified in the disassembly. Unproven means
 stated as such.
 
+Hardware-proven: Loki sec SMC tracer, old Loki EL3 hook,
+dumped on the phone 2026-12-06, early ring 141 records.
+The SCP, SPM, and modem SMCs below are now proven on
+hardware, with exact args and addresses. See
+"Hardware-proven SMC trace (2026-12-06)".
+
 See `docs/boot-sequence.md` for where firmware loading
 fits in the boot sequence (`io_task_start`, stage 4).
-See `docs/smc.md` for the SMC details.
+See `docs/loki-sec-design.md` for the SMC tracer.
 
 ## Overview
 
@@ -61,6 +68,24 @@ go through it.
   plus direct register writes at `0xFFFF107A5080`. The
   meaning of each SMC sub-command is unproven. ATF-side
   behavior is not visible in LK.
+- Hardware-proven SMC sequence (early ring, 2026-12-06,
+  times in seconds from boot):
+  - SEQ 62, t=6.7526: sub 2, a=(0x2, 0xBF800000,
+    0x600000, 0x0). SCP DRAM base `0xBF800000`, size
+    6 MiB.
+  - SEQ 63, t=6.7740: sub 1, a=(0x1, 0xBFA00000,
+    0x43040, 0x0). Base `0xBFA00000`, size `0x43040`.
+  - SEQ 64, t=6.7740: sub 3, a=(0x3, 0x0, 0x0, 0x0).
+  - SEQ 65, t=6.7740: sub 4, a=(0x4, 0x0, 0x0, 0x0).
+  - SEQ 66, t=6.7740: sub 5, a=(0x5, 0x0, 0x0, 0x0).
+  - SEQ 69, t=6.7746: sub 0, a=(0x0, 0x8F000000,
+    0x7A0000, 0x0). SCP shared RAM base `0x8F000000`,
+    size `0x7A0000`.
+  - Order on hardware is sub 2, sub 1, sub 3, sub 4,
+    sub 5, then EMIMPU setup, then sub 0. All return
+    r=(0x0, 0x0).
+  - EMIMPU `0x82000415` calls run between the SCP subs
+    and after sub 0 (SEQ 67-68, 70-71).
 - Gating: reads DT node `mediatek,scp`, props
   `scp_sramSize` and `scpctl`. If `scpctl` is 0, SCP is
   held in reset (writes 1 to `0xFFFF10730004` /
@@ -89,6 +114,11 @@ go through it.
 - Start: SMC `0x82000410(0xDA065731, 1, base, 0x10000)`
   to ATF. No SPM SRAM address appears in LK. What ATF
   does with this SMC is unproven.
+- Hardware-proven (early ring, 2026-12-06): SEQ 72,
+  t=6.7773: `0x82000410` a=(0xDA065731, 0x1, 0x77FF0000,
+  0x10000), r=(0x0, 0x0). Base `0x77FF0000`, below
+  `0x78000000`, size 64 KiB. This matches the LK
+  trace exactly.
 - Why important: normal boot path, failure aborts boot,
   and SPM is the system power-management firmware
   (sleep/wake).
@@ -137,6 +167,24 @@ go through it.
   runtime-reserved 512 MiB region named `md_mem_usage`
   (size `0x20000000`). The VA/PA are chosen at runtime
   by the mblock allocator and only appear in the boot log.
+- Hardware-proven (early ring, 2026-12-06, SEQ 73-111,
+  t=6.8697-6.8726):
+  - SEQ 73: sub 1, a=(0x1, 0xDC000000, 0x0, 0x0).
+    Modem region base `0xDC000000`.
+  - SEQ 74: sub 2, a=(0x2, 0xDC000000, 0x0, 0x0).
+  - SEQ 75-86: sub 3, with region addresses
+    `0x8E000000`, `0x90000000`, `0x92000000`,
+    `0x94000000`, `0x96000000`, `0x98000000`,
+    `0x9A000000`, `0x9C000000`, `0x8C000000`. These
+    are the modem sub-image regions (md1rom, md1dsp,
+    md1drdi, and the AP-MD shared memory).
+  - SEQ 87: sub 0xC, a=(0xC, 0x0, 0x8E810000, 0x0).
+  - SEQ 110: sub 8, a=(0x8, 0x0, 0x0, 0x0).
+  - SEQ 111: sub 6, a=(0x6, 0x1, 0x0, 0x0). The modem
+    release/start. This matches the LK trace:
+    `ccci_let_md_go`, SMC `0xC200040B` with args 6, 1.
+  - EMIMPU `0x82000415` calls run after the modem subs
+    (SEQ 88-109), setting up the modem regions.
 - Start: MPU region setup, then `ccci_md_power_on`
   `0x50F5E390` (SPM/MTCMOS writes at
   `0xFFFF000010006000`/`8`), then `ccci_let_md_go`
@@ -288,16 +336,62 @@ exists for them in this binary.
 - AEE crash-dump callbacks — crash-only.
 - TEE load — BL2's job, not LK's.
 
+## Hardware-proven SMC trace (2026-12-06)
+
+Source: Loki sec SMC tracer, old Loki EL3 hook, dumped
+on the phone. Early ring 141 records, continuous ring
+5701 records. File: `smcdump_0_c8t8.txt` (user upload).
+
+Early ring, LK stage, all NS (normal world), CPU 0,
+times 6.24s to 7.24s from boot:
+
+- SHA256 `0xC200010D/E/F`, many calls, 6.24s-6.71s.
+  AVB verification of boot images.
+- Root of Trust `0xC2000120`, SEQ 51-55, 6.7128s. One
+  returns r=(0xFFFFFFFFFFFFFFFC, 0x0), which looks like
+  an error, -4. It did not stop the boot. Android booted.
+  Unexplained, worth understanding later.
+- SCP `0xC200040F`, SEQ 62-66, 69. See SCP section.
+- EMIMPU `0x82000415`, SEQ 67-68, 70-71, 88-109,
+  132-137. EMI MPU region setup for SCP, modem, and
+  other regions.
+- SPM `0x82000410`, SEQ 72. See SPM section.
+- Modem `0xC200040B`, SEQ 73-111. See Modem section.
+- GET_RND `0xC2000110`, SEQ 112-125, 7.07s. Random
+  number generation.
+- UFS `0xC200040D`, SEQ 138-139, 7.2364s-7.2371s.
+  Subs 0x10 and 2.
+- DAPC `0x82000101`, SEQ 140, 7.2434s. DAPC init.
+
+Continuous ring, OS stage, both NS and SEC records:
+TOS (Trustonic TEE) `MC_SMC_S_DONE`, `MC_SMC_N_SIQ`,
+`MC_SMC_N_YIELD`, `TOS_YIELD`, `TBASE_SMC_FASTCALL_FIQFORWARD_CONFIG`,
+`MTK_SIP_TEE_STATIC_SECMEM_GET`, and UFS kernel
+`0xC2000276` `MTK_SIP_KERNEL_UFS_CONTROL` sub 8.
+
+DPM does not appear in the trace. The LK trace says
+DPM loads via direct register writes, not SMCs, so it
+would not appear here. That is expected, not a gap.
+
 ## Open/unproven items for the implementation phase
 
 - Exact semantics of the SCP SMC `0xC200040F`
   sub-commands 1/3/4/5 and the modem SMC `0xC200040B` —
-  ATF-side behavior, not visible in LK.
+  ATF-side behavior, not visible in LK. The hardware
+  args are now known (see above), but what ATF does
+  with each sub-command is still unproven.
 - What ATF does with SPM SMC `0x82000410` — no SPM SRAM
   address appears in LK.
-- Runtime addresses (modem region VA/PA, SCP/SPM/DPM
-  reserved DRAM bases) are allocator-chosen. U-Boot must
-  reserve equivalent regions, not hardcode addresses.
+- Runtime addresses are allocator-chosen on stock LK,
+  but the hardware values are now known from the trace
+  and can be used as U-Boot reservation targets: SCP
+  DRAM `0xBF800000` (6 MiB), SCP SRAM `0xBFA00000`
+  (`0x43040`), SCP shared RAM `0x8F000000` (`0x7A0000`),
+  SPM `0x77FF0000` (64 KiB), modem region `0xDC000000`.
+  U-Boot must reserve equivalent regions. Whether to
+  hardcode these hardware-proven addresses or allocate
+  dynamically and use the same SMC args is a decision
+  for the implementation.
   The fixed addresses that are proven: SCP SRAM
   `0xFFFF10500000`, DPM SRAM `0xFFFF10900000` /
   `0xFFFF10920000`, DPM control `0xFFFF10940000`, DPM
@@ -317,14 +411,16 @@ exists for them in this binary.
 
 ## Relationship to Loki sec
 
-Loki sec's SMC tracer (see `docs/loki-sec-plan.md`)
+Loki sec's SMC tracer (see `docs/loki-sec-design.md`)
 records every SMC that goes through BL31, with FID,
 args, return, and timestamp. That is how we learn the
 exact SMC semantics: by recording the SMCs that LK
 issues on a working boot, and comparing them to the
 SMCs that U-Boot issues. The tracer must capture the
 early SMCs, which is why the new design reserves for
-early and continuous tracing.
+early and continuous tracing. The first hardware dump
+(2026-12-06) proved this works: the early ring captured
+SCP, SPM, and modem SMCs with exact args and addresses.
 
 ## Relationship to the kernel
 
