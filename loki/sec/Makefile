@@ -1,12 +1,13 @@
-# loki/sec/Makefile — Build the EL3 BL31 Stage-1 hook.
+# loki/sec/Makefile — Build the EL3 BL31 Stage-1 hook and the bl2_ext cave patcher.
 #
-# The hook is a freestanding blob, linked at 0x48220800 (BL31 RX tail).
-# It must fit in the 2 KiB budget (LOKI_EL3_BL31_HOOK_BUDGET).
+# Two outputs:
+#   $(BUILD_DIR)/loki-sec-hook.bin  — the BL31 hook blob (2 KiB budget).
+#   $(BUILD_DIR)/bl2_ext_cave.bin  — the bl2_ext hook, with the BL31 hook
+#     blob embedded, injected into a dead-code cave in bl2_ext (5888 B budget).
+#     bl2_ext runs it when it loads BL31, and it patches BL31 in memory.
 #
 # Usage:
 #   make -C loki/sec CROSS_COMPILE=aarch64-none-linux-gnu- BUILD_DIR=build
-#
-# Output: $(BUILD_DIR)/loki-sec-hook.bin
 #
 # Flags are brick-critical, same as the stub: -fno-pie -fno-pic,
 # -mgeneral-regs-only, -mstrict-align. The hook runs at EL3 in BL31,
@@ -15,6 +16,12 @@
 CROSS_COMPILE ?= aarch64-none-linux-gnu-
 BUILD_DIR ?= build
 TARGET ?= mt6789
+
+# bl2_ext cave geometry (from old Loki, verified against stock lk.img:
+# hook at 0x66c0 is a BL to 0x436c4; cave at 0x16800, 5888 bytes).
+BL2_CAVE_BASE := 0x16800
+BL2_CAVE_SIZE := 5888
+BL2_STOCK_TARGET := 0x436c4
 
 CC := $(CROSS_COMPILE)gcc
 LD := $(CROSS_COMPILE)ld
@@ -32,7 +39,7 @@ ASFLAGS := -fno-pie -fno-pic -mgeneral-regs-only -mstrict-align \
 
 OBJS := $(BUILD_DIR)/bl31_hook.o $(BUILD_DIR)/bl31_hook_asm.o
 
-all: $(BUILD_DIR)/loki-sec-hook.bin
+all: $(BUILD_DIR)/loki-sec-hook.bin $(BUILD_DIR)/bl2_ext_cave.bin
 
 $(BUILD_DIR)/bl31_hook.o: bl31_hook.c el3_abi.h targets/$(TARGET)/target_config.h
 	@mkdir -p $(BUILD_DIR)
@@ -53,6 +60,26 @@ $(BUILD_DIR)/loki-sec-hook.bin: $(BUILD_DIR)/loki-sec-hook.elf
 		exit 1; \
 	fi; \
 	echo "loki-sec-hook.bin: $$size bytes (budget 2048)"
+
+$(BUILD_DIR)/bl2_ext_hook.o: bl2_ext_hook.S el3_abi.h targets/$(TARGET)/target_config.h $(BUILD_DIR)/loki-sec-hook.bin
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(ASFLAGS) -DBL31_HOOK_BIN_PATH=\"$(abspath $(BUILD_DIR)/loki-sec-hook.bin)\" -c $< -o $@
+
+$(BUILD_DIR)/bl2_ext_cave.elf: $(BUILD_DIR)/bl2_ext_hook.o bl2_ext_hook.ld
+	$(LD) -T bl2_ext_hook.ld --gc-sections \
+		--defsym LOKI_CAVE_BASE=$(BL2_CAVE_BASE) \
+		--defsym LOKI_CAVE_SIZE=$(BL2_CAVE_SIZE) \
+		--defsym LOKI_CAVE_STOCK_TARGET=$(BL2_STOCK_TARGET) \
+		-o $@ $(BUILD_DIR)/bl2_ext_hook.o
+
+$(BUILD_DIR)/bl2_ext_cave.bin: $(BUILD_DIR)/bl2_ext_cave.elf
+	$(OBJCOPY) -O binary $< $@
+	@size=$$(stat -c%s $@); \
+	if [ $$size -gt $(BL2_CAVE_SIZE) ]; then \
+		echo "FATAL: bl2_ext_cave.bin is $$size bytes, over the $(BL2_CAVE_SIZE) B budget." >&2; \
+		exit 1; \
+	fi; \
+	echo "bl2_ext_cave.bin: $$size bytes (budget $(BL2_CAVE_SIZE))"
 
 clean:
 	rm -rf $(BUILD_DIR)
