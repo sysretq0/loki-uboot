@@ -48,4 +48,24 @@ int loki_fw_load(const char *part_name, const char *image_name,
  */
 int loki_fw_load_scp(const char *slot);
 
+/*
+ * loki_fw_load_spm - load the SPM firmware.
+ *
+ * Loads spmfw from the slotted `spmfw` partition (slot is "_a" or
+ * "_b") into the 64 KiB reserved region at 0x77FF0000, checks the
+ * SPM2/SPM3 magic, cache-cleans, extracts the version string, and
+ * issues SMC 0x82000410(0xDA065731, 1, 0x77FF0000, 0x10000).
+ * Returns 0 or a negative errno. Fails loudly, except the version
+ * string, which is informational.
+ */
+int loki_fw_load_spm(const char *slot);
+
+/*
+ * loki_fw_spm_version - version string from the loaded spmfw
+ * image ("pcm_suspend_moet_V14"), or NULL if SPM was not loaded
+ * or the version was not found. For ft_board_setup, which writes
+ * it into the DT as spmfw_version.
+ */
+const char *loki_fw_spm_version(void);
+
 #endif /* __MT6789_FIRMWARE_H */

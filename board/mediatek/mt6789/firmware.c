@@ -457,3 +457,116 @@ int loki_fw_load_scp(const char *slot)
 		 rv55_size, dram_size);
 	return 0;
 }
+
+/*
+ * SPM (system power management), stock LK loader 0x50F2ADB8.
+ * Hardware-proven by the SMC trace, docs/firmware-loading.md.
+ */
+#define SPM_DRAM_BASE		0x77FF0000UL
+#define SPM_DRAM_SIZE		0x10000UL	/* 64 KiB, below 0x78000000 */
+#define SPM_SMC_FID		0x82000410U
+#define SPM_SMC_ARG0		0xDA065731U
+
+/* SPM magic, "SPM2"/"SPM3" with the low bit shifted out. LK
+ * 0x50F2AE9c compares (first_u32 >> 1) against this, so both
+ * SPM2 (0x53504D32) and SPM3 (0x53504D33) pass. */
+#define SPM_MAGIC_SHIFTED	0x29A82699U
+
+/* Version string from the loaded image, for the DT spmfw_version
+ * property. Set by loki_fw_load_spm, read by ft_board_setup. */
+static char spm_version[32];
+static bool spm_version_valid;
+
+const char *loki_fw_spm_version(void)
+{
+	return spm_version_valid ? spm_version : NULL;
+}
+
+/*
+ * spm_extract_version - find the version string in the loaded
+ * spmfw image. LK's extractor (0x50F2B048) walks the image's
+ * 64-byte records looking for an SPM2/SPM3 section header and
+ * reads the version at record + (halfword << 2) + 0x24. This
+ * image's version is "pcm_suspend_moet_V14" at offset 0x2874.
+ * The section walk is not reproduced here; instead scan for the
+ * "pcm_suspend" prefix and take the printable run. Same string
+ * out, simpler code. Non-fatal if not found: the version is
+ * informational, the load is not.
+ */
+static int spm_extract_version(const void *img, u32 size, char *out,
+			       size_t out_size)
+{
+	static const char prefix[] = "pcm_suspend";
+	const u8 *p = img;
+	u32 i, j;
+
+	for (i = 0; i + sizeof(prefix) - 1 <= size; i++) {
+		if (memcmp(p + i, prefix, sizeof(prefix) - 1) != 0)
+			continue;
+		for (j = 0; j + i < size && j + 1 < out_size; j++) {
+			u8 c = p[i + j];
+
+			if (c < 0x20 || c >= 0x7f || c == ' ')
+				break;
+			out[j] = c;
+		}
+		out[j] = '\0';
+		return j ? 0 : -ENOENT;
+	}
+	return -ENOENT;
+}
+
+int loki_fw_load_spm(const char *slot)
+{
+	char part[16];
+	u32 magic;
+	int size, ret;
+
+	fw_part_name(part, sizeof(part), "spmfw", slot);
+
+	/*
+	 * The SPM window (0x77FF0000, 64 KiB) is deliberately
+	 * unmapped in U-Boot's mem_map. Map it now, as Normal memory,
+	 * so the image can be written.
+	 */
+	mmu_map_region(SPM_DRAM_BASE, SPM_DRAM_SIZE, false);
+
+	size = loki_fw_load(part, "spmfw", (void *)SPM_DRAM_BASE,
+			    SPM_DRAM_SIZE);
+	if (size < 0)
+		return size;
+
+	/* Magic check: SPM2 or SPM3. LK 0x50F2AE9c. */
+	magic = readl(SPM_DRAM_BASE);
+	if ((magic >> 1) != SPM_MAGIC_SHIFTED) {
+		log_err("LOKI FW: spmfw bad magic 0x%08x (want SPM2/SPM3)\n",
+			magic);
+		return -EINVAL;
+	}
+
+	/* Cache-clean after load, as LK does. */
+	flush_dcache_range(SPM_DRAM_BASE, SPM_DRAM_BASE + size);
+
+	/* Version string, for the DT. Non-fatal if not found. */
+	if (spm_extract_version((void *)SPM_DRAM_BASE, size,
+				spm_version, sizeof(spm_version)) == 0) {
+		spm_version_valid = true;
+		log_info("LOKI FW: spmfw version %s\n", spm_version);
+	} else {
+		log_warning("LOKI FW: spmfw version string not found\n");
+	}
+
+	/*
+	 * Hand the image to ATF. LK 0x50F2AFa4 onwards:
+	 * SMC 0x82000410(0xDA065731, 1, base, 0x10000). Trace SEQ 72.
+	 * What ATF does with it is unproven (no SPM SRAM address
+	 * appears in LK); the SMC itself is hardware-proven.
+	 */
+	ret = fw_smc_check(SPM_SMC_FID, SPM_SMC_ARG0, 1, SPM_DRAM_BASE,
+			   SPM_DRAM_SIZE, "SPM");
+	if (ret)
+		return ret;
+
+	log_info("LOKI FW: SPM loaded (%d bytes)\n", size);
+	return 0;
+}
