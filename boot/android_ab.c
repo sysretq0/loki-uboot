@@ -376,6 +376,86 @@ int ab_select_slot(struct blk_desc *dev_desc, struct disk_partition *part_info,
 	return slot;
 }
 
+/**
+ * ab_switch_slot() - Switch the active slot, like original Loki.
+ *
+ * @dev_desc: Place to store the device description pointer
+ * @part_info: Place to store the partition information
+ *
+ * Toggle the active slot, _a <-> _b, and write it back to the
+ * misc BCB. This is the U-Boot equivalent of original Loki's
+ * ACTION_SWITCH_SLOT, which called LK's set_active(next).
+ *
+ * The next slot gets priority 15, tries 7, successful 0, so
+ * the next boot picks it. The old slot's priority is lowered
+ * to 14 if it was 15, so it does not win again. slot_suffix
+ * is updated to the next slot, the CRC is recomputed, and
+ * the BCB is stored back. It stays in the menu, like the
+ * original: switching does not boot, it only changes the
+ * slot, and the menu is shown again.
+ *
+ * Return: The new slot number (>= 0) on success, or a negative on error
+ */
+int ab_switch_slot(struct blk_desc *dev_desc, struct disk_partition *part_info)
+{
+	struct bootloader_control *abc = NULL;
+	u32 crc32_le;
+	int cur, next, ret;
+	char slot_suffix[4];
+
+	ret = ab_control_create_from_disk(dev_desc, part_info, &abc, 0);
+	if (ret < 0)
+		return ret;
+
+	crc32_le = ab_control_compute_crc(abc);
+	if (abc->crc32_le != crc32_le || abc->magic != BOOT_CTRL_MAGIC ||
+	    abc->version > BOOT_CTRL_VERSION) {
+		log_err("ANDROID: Invalid A/B metadata, cannot switch slot\n");
+		free(abc);
+		return -ENODATA;
+	}
+	if (abc->nb_slot < 2) {
+		log_err("ANDROID: Only %d slot, cannot switch\n", abc->nb_slot);
+		free(abc);
+		return -EINVAL;
+	}
+
+	cur = abc->slot_suffix[1] - 'a';
+	if (cur < 0 || cur >= abc->nb_slot)
+		cur = 0;
+	next = 1 - cur;
+
+	abc->slot_info[next].priority = 15;
+	abc->slot_info[next].tries_remaining = 7;
+	abc->slot_info[next].successful_boot = 0;
+	abc->slot_info[next].verity_corrupted = 0;
+	if (abc->slot_info[cur].priority >= 15)
+		abc->slot_info[cur].priority = 14;
+
+	memset(slot_suffix, 0, sizeof(slot_suffix));
+	slot_suffix[0] = '_';
+	slot_suffix[1] = BOOT_SLOT_NAME(next);
+	memcpy(abc->slot_suffix, slot_suffix, sizeof(slot_suffix));
+
+	abc->crc32_le = ab_control_compute_crc(abc);
+	ret = ab_control_store(dev_desc, part_info, abc, 0);
+	if (ret < 0) {
+		free(abc);
+		return ret;
+	}
+	if (CONFIG_ANDROID_AB_BACKUP_OFFSET) {
+		ret = ab_control_store(dev_desc, part_info, abc,
+				       CONFIG_ANDROID_AB_BACKUP_OFFSET);
+		if (ret < 0) {
+			free(abc);
+			return ret;
+		}
+	}
+	free(abc);
+	printf("ANDROID: Switched slot to %c\n", BOOT_SLOT_NAME(next));
+	return next;
+}
+
 int ab_dump_abc(struct blk_desc *dev_desc, struct disk_partition *part_info)
 {
 	struct bootloader_control *abc;

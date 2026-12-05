@@ -46,10 +46,14 @@
  * `bcb ab_select android_slot scsi 2:2 --no-dec` first, which
  * prints "ANDROID: Booting slot: b" and sets android_slot.
  * misc is partition 2 on UFS, scsi 2. --no-dec means it does
- * not decrement tries. A "Show Slot" entry runs `bcb ab_dump`
- * for the full BCB. The stub, in loki/stub/storage.c, reads
- * the same BCB itself, with bio_read, so it loads the lk
- * partition for the actual slot, not a guess.
+ * not decrement tries. "Switch Slot", above Reboot, toggles
+ * _a <-> _b, like original Loki's ACTION_SWITCH_SLOT:
+ * `bcb ab_switch android_slot scsi 2:2`, which writes the
+ * new slot into the BCB, then shows the menu again. It does
+ * not boot, it only changes the slot. The stub, in
+ * loki/stub/storage.c, reads the same BCB itself, with
+ * bio_read, so it loads the lk partition for the actual
+ * slot, not a guess.
  */
 #define CFG_EXTRA_ENV_SETTINGS \
 	"stdin=serial,button-kbd\0" \
@@ -87,10 +91,10 @@
 		"setenv stdout serial,vidconsole,usbacm; " \
 		"setenv stderr serial,vidconsole,usbacm; " \
 		"echo USB CDC-ACM console active (run menucmd to return)\0" \
-	"bootmenu_6=Reboot=reset\0" \
-	"bootmenu_7=Power Off=poweroff\0" \
-	"bootmenu_8=Show Slot=" \
-		"bcb ab_dump scsi 2:2; pause; run menucmd\0" \
+	"bootmenu_6=Switch Slot=" \
+		"bcb ab_switch android_slot scsi 2:2; pause; run menucmd\0" \
+	"bootmenu_7=Reboot=reset\0" \
+	"bootmenu_8=Power Off=poweroff\0" \
 	"bootmenu_delay=-1\0"
 
 #endif /* __MT6789_H */

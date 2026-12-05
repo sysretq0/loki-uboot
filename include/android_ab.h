@@ -37,6 +37,17 @@ int ab_select_slot(struct blk_desc *dev_desc, struct disk_partition *part_info,
                    bool dec_tries);
 
 /**
+ * ab_switch_slot() - Switch the active slot, like original Loki.
+ *
+ * Toggle the active slot, _a <-> _b, in the misc BCB.
+ * The next slot gets priority 15, tries 7, and slot_suffix
+ * is updated to it, with a recomputed CRC.
+ *
+ * Return: The new slot number (>= 0) on success, or a negative on error
+ */
+int ab_switch_slot(struct blk_desc *dev_desc, struct disk_partition *part_info);
+
+/**
  * ab_dump_abc() - Dump ABC information for specific partition.
  *
  * @dev_desc: Device description pointer

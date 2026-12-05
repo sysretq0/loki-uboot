@@ -446,6 +446,39 @@ __maybe_unused static int do_bcb_ab_dump(struct cmd_tbl *cmdtp,
 	return CMD_RET_SUCCESS;
 }
 
+
+__maybe_unused static int do_bcb_ab_switch(struct cmd_tbl *cmdtp,
+					   int flag, int argc,
+					   char *const argv[])
+{
+	int ret;
+	struct blk_desc *dev_desc;
+	struct disk_partition part_info;
+	char slot[2];
+
+	if (argc < 4)
+		return CMD_RET_USAGE;
+
+	if (part_get_info_by_dev_and_name_or_num(argv[2], argv[3],
+						 &dev_desc, &part_info,
+						 false) < 0) {
+		return CMD_RET_FAILURE;
+	}
+
+	ret = ab_switch_slot(dev_desc, &part_info);
+	if (ret < 0) {
+		printf("Android slot switch failed, error %d.\n", ret);
+		return CMD_RET_FAILURE;
+	}
+
+	slot[0] = BOOT_SLOT_NAME(ret);
+	slot[1] = '\0';
+	env_set(argv[1], slot);
+	printf("ANDROID: Switched slot to %s\n", slot);
+
+	return CMD_RET_SUCCESS;
+}
+
 U_BOOT_LONGHELP(bcb,
 	"load <interface> <dev> <part>  - load  BCB from <interface> <dev>:<part>\n"
 	"load <dev> <part>              - load  BCB from mmc <dev>:<part>\n"
@@ -475,6 +508,12 @@ U_BOOT_LONGHELP(bcb,
 	"    Dump boot_control information from specific partition.\n"
 	"    <interface> <dev[:part|#part_name]>\n"
 	"\n"
+	"bcb ab_switch -\n"
+	"    Switch the active slot, _a <-> _b, like original Loki.\n"
+	"    <slot_var_name> <interface> <dev[:part|#part_name]>\n"
+	"    - Toggle the active slot in the misc BCB and store the\n"
+	"      new slot in the 'slot_var_name' variable.\n"
+	"\n"
 #endif
 	"Legend:\n"
 	"<interface> - storage device interface (virtio, mmc, etc)\n"
@@ -500,5 +539,6 @@ U_BOOT_CMD_WITH_SUBCMDS(bcb,
 #if IS_ENABLED(CONFIG_ANDROID_AB)
 	U_BOOT_SUBCMD_MKENT(ab_select, 5, 1, do_bcb_ab_select),
 	U_BOOT_SUBCMD_MKENT(ab_dump, 3, 1, do_bcb_ab_dump),
+	U_BOOT_SUBCMD_MKENT(ab_switch, 4, 1, do_bcb_ab_switch),
 #endif
 );
