@@ -20,13 +20,11 @@
  * Combination: a bitmask of enum loki_key. Every key in the
  * mask must be held. One key, Vol Down, is the Advan default.
  * Two keys, Vol Down + Vol Up, would be a different mask.
- * The mask is configurable, in boot_para and in the board
- * default. The reader does not hardcode Vol Down.
+ * The mask is compile-time config, in the board default.
+ * The reader does not hardcode Vol Down.
  *
- * Debounce: read the combination twice, with a short busy loop
- * between. Both reads must agree that the combination is
- * held. A bouncing key, or a single bad read, does not
- * trigger the menu.
+ * One call per key, once per decision. No double read, no
+ * debounce loop. detect_key debounces in LK.
  */
 #include <stdint.h>
 
@@ -36,9 +34,12 @@
 
 typedef int (*lk_detect_key_fn)(uint16_t keycode);
 
-static bool key_held_once(uint32_t key_combination)
+bool loki_key_held(uint32_t key_combination)
 {
 	unsigned int key;
+
+	if (!key_combination)
+		return false;
 
 	for (key = 0; key < 3; key++) {
 		uint16_t code;
@@ -60,26 +61,10 @@ static bool key_held_once(uint32_t key_combination)
 			return false;
 		}
 
+		/* One call per key, once. No second read. */
 		if (((lk_detect_key_fn)(uintptr_t)LOKI_LK_DETECT_KEY)(code) == 0)
 			return false;
 	}
 
 	return true;
-}
-
-bool loki_key_held(uint32_t key_combination)
-{
-	unsigned int i;
-
-	if (!key_combination)
-		return false;
-
-	/* Two agreeing reads. A short busy loop between them. */
-	if (!key_held_once(key_combination))
-		return false;
-
-	for (i = 0; i < 1000; i++)
-		__asm__ volatile("nop");
-
-	return key_held_once(key_combination);
 }

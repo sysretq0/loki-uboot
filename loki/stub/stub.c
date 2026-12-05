@@ -4,14 +4,18 @@
  * payload/stage1/lk_hal.c lk_boot_chainload() and main.c.
  *
  * Flow, v1 only:
- *   1. Load the `loki` subpartition (U-Boot) to 0x60000000.
- *      Slot is tried in order, lk_a, lk_b, lk, in storage.c.
- *      On load failure, return 0. Stock LK continues.
+ *   1. Call loki_entry(). It checks the key with LK detect_key,
+ *      once. Nothing runs before that check. No bio_read, no
+ *      payload load, no other unconditional work. The payload
+ *      never runs without an intercept trigger. On Advan the
+ *      trigger is Vol Down held at boot.
+ *   2. Return 0: return to stock LK immediately. Android boots.
+ *      The subpartition is never loaded, UFS is never touched.
+ *   3. Return 1: load the `loki` subpartition (U-Boot) to
+ *      0x60000000. Slot is tried in order, lk_a, lk_b, lk, in
+ *      storage.c. On load failure, return 0. Stock LK continues.
  *      Android boots. Never brick on a missing payload.
- *   3. Call loki_entry(). It reads the keypad in hardware.
- *      No LK detect_key call. No TUI here.
- *   4. Return 0: return to stock LK. Android boots.
- *      Return 1: chainload U-Boot. Never return.
+ *   4. Chainload U-Boot. Never return.
  *
  * Chainload, ported from lk_boot_chainload():
  *   identity PT at 0x601F0000, dcache clean, live framebuffer
@@ -50,16 +54,20 @@ void loki_stub_uart_puts(const char *s)
 int loki_stub_main(void)
 {
 	uint32_t payload_sz = 0, crc = 0;
+	int entry;
+
+	/* Intercept first. No load before the decision. */
+	entry = loki_entry();
+	if (entry == LOKI_RETURN_TO_LK)
+		return 0;
+
+	/* Trigger held. Only now load the payload. */
 	int rc = loki_stub_load_loki((uint8_t *)(uintptr_t)(LOKI_CHAINLOAD_PHYS_BASE + LOKI_LK_VIRT_OFFSET),
 				     LOKI_STUB_MAX_PAYLOAD, &payload_sz, &crc);
 	if (rc != 0) {
 		loki_uart_puts("loki: stub load failed, returning to LK\n");
 		return 0;
 	}
-
-	int entry = loki_entry();
-	if (entry == LOKI_RETURN_TO_LK)
-		return 0;
 
 	loki_stub_chainload(payload_sz);
 	return 0;

@@ -10,15 +10,14 @@
  *   - Return LOKI_ENTER_UBOOT (1): enter U-Boot. Do not return
  *     to stock LK. U-Boot starts, and its own boot menu is the
  *     menu. There is no separate Loki menu.
- *   - Never call stock LK functions by address. No LK symbols here.
  *   - Never hang, never stop boot on a parse failure. Fail to stealth.
  *
  * Hook, v1:
- *   - Config comes from loki_config_load(). Default is stealth,
- *     Vol Down only, on Advan. A different combination is a
- *     different bitmask, not a different entry.
- *   - Key is read from hardware, by loki_key_held(). No LK
- *     detect_key call. Every key in the combination must be held.
+ *   - Config is compile-time defaults. No boot_para is read.
+ *     Default is stealth, Vol Down only, on Advan. A different
+ *     combination is a different bitmask, not a different entry.
+ *   - Key is read with LK detect_key, once, by loki_key_held().
+ *     Every key in the combination must be held.
  *   - Decision is logged on UART0, so the intercept can be
  *     tested: "loki: key held" means the hook saw the
  *     combination. "loki: stealth" means it did not.
@@ -37,11 +36,10 @@ int loki_entry(void)
 	struct loki_config cfg;
 	bool key_held;
 
-	/* Default is plain stealth. A missing or corrupt boot_para
-	 * must not stop boot. loki_config_load() guarantees that. */
+	/* Compile-time defaults. No boot_para is read. */
 	cfg = loki_config_load();
 
-	/* Hardware key only. No LK detect_key call. */
+	/* Hardware key only, with LK detect_key, once. */
 	key_held = loki_key_held(cfg.key_combination);
 
 	if (cfg.mode == LOKI_MODE_MENU) {
