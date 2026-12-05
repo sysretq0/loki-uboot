@@ -88,34 +88,51 @@ static int ab_control_create_from_disk(struct blk_desc *dev_desc,
 				       struct bootloader_control **abc,
 				       ulong offset)
 {
-	ulong abc_offset, abc_blocks, ret;
+	ulong byte_offset, blk_start, byte_in_blk, abc_blocks, ret;
+	void *buf;
 
-	abc_offset = offset +
+	byte_offset = offset +
 		     offsetof(struct bootloader_message_ab, slot_suffix);
-	if (abc_offset % part_info->blksz) {
-		log_err("ANDROID: Boot control block not block aligned.\n");
-		return -EINVAL;
-	}
-	abc_offset /= part_info->blksz;
-
-	abc_blocks = DIV_ROUND_UP(sizeof(struct bootloader_control),
+	/*
+	 * The boot control block is 32 bytes at byte offset 2048
+	 * in the misc partition. It is only block aligned when
+	 * the block size divides 2048. On UFS the block size
+	 * can be 4096, so 2048 is in the middle of block 0 and
+	 * the old code rejected it with "not block aligned".
+	 * That is why ab_select and ab_switch failed on this
+	 * phone even though partition 2 is misc and the BCB
+	 * is valid. Read the block or blocks that contain
+	 * the 32 bytes, then copy them out at the right byte
+	 * offset inside the block.
+	 */
+	blk_start = byte_offset / part_info->blksz;
+	byte_in_blk = byte_offset % part_info->blksz;
+	abc_blocks = DIV_ROUND_UP(byte_in_blk + sizeof(struct bootloader_control),
 				  part_info->blksz);
-	if (abc_offset + abc_blocks > part_info->size) {
+	if (blk_start + abc_blocks > part_info->size) {
 		log_err("ANDROID: boot control partition too small. Need at least %lu blocks but have " LBAF " blocks.\n",
-			abc_offset + abc_blocks, part_info->size);
+			blk_start + abc_blocks, part_info->size);
 		return -EINVAL;
 	}
-	*abc = malloc_cache_aligned(abc_blocks * part_info->blksz);
-	if (!*abc)
+	buf = malloc_cache_aligned(abc_blocks * part_info->blksz);
+	if (!buf)
 		return -ENOMEM;
 
-	ret = blk_dread(dev_desc, part_info->start + abc_offset, abc_blocks,
-			*abc);
+	ret = blk_dread(dev_desc, part_info->start + blk_start, abc_blocks,
+			buf);
 	if (IS_ERR_VALUE(ret)) {
 		log_err("ANDROID: Could not read from boot ctrl partition\n");
-		free(*abc);
+		free(buf);
 		return -EIO;
 	}
+
+	*abc = malloc(sizeof(struct bootloader_control));
+	if (!*abc) {
+		free(buf);
+		return -ENOMEM;
+	}
+	memcpy(*abc, (u8 *)buf + byte_in_blk, sizeof(struct bootloader_control));
+	free(buf);
 
 	log_debug("ANDROID: Loaded ABC, %lu blocks\n", abc_blocks);
 
@@ -140,20 +157,40 @@ static int ab_control_store(struct blk_desc *dev_desc,
 			    const struct disk_partition *part_info,
 			    struct bootloader_control *abc, ulong offset)
 {
-	ulong abc_offset, abc_blocks, ret;
+	ulong byte_offset, blk_start, byte_in_blk, abc_blocks, ret;
+	void *buf;
 
-	if (offset % part_info->blksz) {
-		log_err("ANDROID: offset not block aligned\n");
-		return -EINVAL;
-	}
-
-	abc_offset = (offset +
-		      offsetof(struct bootloader_message_ab, slot_suffix)) /
-		     part_info->blksz;
-	abc_blocks = DIV_ROUND_UP(sizeof(struct bootloader_control),
+	byte_offset = offset +
+		      offsetof(struct bootloader_message_ab, slot_suffix);
+	/*
+	 * Same as the read: the 32 bytes sit at byte offset
+	 * 2048, which is only block aligned when the block
+	 * size divides 2048. On a 4096-byte block device it
+	 * is in the middle of block 0. Read the containing
+	 * block first, patch the 32 bytes into it at the
+	 * right byte offset, then write the whole block
+	 * back, so the rest of the block is preserved.
+	 */
+	blk_start = byte_offset / part_info->blksz;
+	byte_in_blk = byte_offset % part_info->blksz;
+	abc_blocks = DIV_ROUND_UP(byte_in_blk + sizeof(struct bootloader_control),
 				  part_info->blksz);
-	ret = blk_dwrite(dev_desc, part_info->start + abc_offset, abc_blocks,
-			 abc);
+	buf = malloc_cache_aligned(abc_blocks * part_info->blksz);
+	if (!buf)
+		return -ENOMEM;
+
+	ret = blk_dread(dev_desc, part_info->start + blk_start, abc_blocks,
+			buf);
+	if (IS_ERR_VALUE(ret)) {
+		log_err("ANDROID: Could not read back the misc partition\n");
+		free(buf);
+		return -EIO;
+	}
+	memcpy((u8 *)buf + byte_in_blk, abc, sizeof(struct bootloader_control));
+
+	ret = blk_dwrite(dev_desc, part_info->start + blk_start, abc_blocks,
+			 buf);
+	free(buf);
 	if (IS_ERR_VALUE(ret)) {
 		log_err("ANDROID: Could not write back the misc partition\n");
 		return -EIO;
