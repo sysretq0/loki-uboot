@@ -277,9 +277,15 @@ static int mtk_serial_probe(struct udevice *dev)
 	 * Detect a gated or firewall-locked UART (e.g. after ATF BL31
 	 * kernel-stage transition) so serial_putc() does not spin forever
 	 * on -EAGAIN when LSR_THRE never asserts.
+	 *
+	 * This is not silent: log it, so a dropped console is visible
+	 * instead of looking like a dead UART. TX is re-enabled by
+	 * _mtk_serial_putc() as soon as LSR_THRE asserts.
 	 */
-	if (readl_poll_timeout(&priv->regs->lsr, val, val & UART_LSR_THRE, 1000))
+	if (readl_poll_timeout(&priv->regs->lsr, val, val & UART_LSR_THRE, 1000)) {
+		dev_warn(dev, "UART TX gated or locked, disabling TX until LSR_THRE asserts\n");
 		priv->tx_disabled = true;
+	}
 
 	return 0;
 }
