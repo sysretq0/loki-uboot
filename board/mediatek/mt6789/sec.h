@@ -31,6 +31,11 @@
 #define LOKI_SEC_CONT_SIZE		(LOKI_SEC_RING_SIZE - LOKI_SEC_EARLY_SIZE)
 #define LOKI_SEC_CONT_CAPACITY		((LOKI_SEC_CONT_SIZE - 64U) / 64U)
 
+/* Default SMC filter: skip the noisy LPM and PSCI SMCs. Single
+ * source of truth: board sec.c, cmd/sec.c, and cmd/loki_fw.c all
+ * use this value. */
+#define LOKI_SEC_FILTER_DEFAULT		((1U << 0) | (1U << 3))
+
 /* Persistent sec config in the `para` partition, offset 0. */
 #define LOKI_SEC_CFG_MAGIC		0x33454B4CU	/* "LKE3" */
 #define LOKI_SEC_CFG_VERSION		1U

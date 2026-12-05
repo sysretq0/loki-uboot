@@ -36,8 +36,6 @@
 #include "../board/mediatek/mt6789/sec.h"
 #include "../board/mediatek/mt6789/sec_names.h"
 
-#define LOKI_SEC_FILTER_DEFAULT	((1U << 0) | (1U << 3))
-
 static int sec_set_enabled(int enable)
 {
 	struct loki_sec_cfg cfg;

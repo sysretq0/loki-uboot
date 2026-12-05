@@ -26,9 +26,6 @@
 #define LOKI_EL3_CMD_FREEZE_EARLY	4U
 #define LOKI_EL3_MAGIC			0x4C4F4B49U
 
-/* Default filter: skip the noisy LPM and PSCI SMCs. */
-#define LOKI_SEC_FILTER_DEFAULT		((1U << 0) | (1U << 3))
-
 int loki_sec_smc(u32 cmd, u64 a1, u64 a2, u64 a3,
 		 u64 *out1, u64 *out2, u64 *out3)
 {

@@ -2573,6 +2573,16 @@ config CMD_SEC
 	  Only available when CONFIG_LOKI_SEC is set; without the
 	  hook there is nothing for this command to talk to.
 
+config CMD_LOKI_FW
+	bool "loki_fw command"
+	help
+	  Loki Firmware submenu: session-only toggles for sec, hyp,
+	  init, plus clear/select all. The toggles change in-memory
+	  state only and never write the persistent config in para.
+	  Built whether or not CONFIG_LOKI_SEC is set: when sec was
+	  not built in, the sec entry shows that and the hyp/init
+	  toggles still work as in-memory state.
+
 config CMD_RNG
 	bool "rng command"
 	depends on DM_RNG
