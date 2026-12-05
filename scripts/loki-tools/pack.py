@@ -6,13 +6,27 @@ Ported from loki-bootloader/tools/pack.py, adapted for Loki-U-Boot v1.
 
 Differences from loki-bootloader, by design:
   - v1 only, subpartition only. No replace-lk, no cave, no sec/hyp,
-    no tee, no cert2, no security patches, no mainline_android hooks.
+    no tee, no mainline_android hooks.
   - The `loki` subpartition IS U-Boot itself (u-boot.bin), with the
     64-byte Loki header from mkimg.py: magic "LOKI", version 3,
     build-id sha256, payload_sz, CRC32. One build ID, one subpartition.
   - Board facts come from loki/boards/aarch64/<board>/board.json,
-    not from loki-bootloader's board.py. That file has no cave,
-    no el3/el2_hyp, no security_patch_rules.
+    not from loki-bootloader's board.py.
+  - cert2 and security patches ARE applied, ported verbatim
+    from loki-bootloader/tools/cert2.py and patches.py.
+    cert mode "override", 5 patch rules, 10 expected counts,
+    from loki-bootloader's verified board.json.
+  - Size cap is not a fixed number. It is computed at pack
+    time: container_size minus what is already occupied.
+    Occupied is the stock subpartitions, after security
+    patches and cert2 override, with their mkimg headers
+    and alignment padding, plus the loki subpartition's own
+    512-byte mkimg header and 64-byte Loki header. So
+    max U-Boot = container_size - occupied - 512 - 64,
+    rounded down to the 16-byte alignment. The old fixed
+    1,966,080-byte cap, from advan-x1-uboot, is legacy
+    and removed. Pack fails closed if U-Boot is bigger
+    than the space that is actually free.
   - Hook patching is NOT done here yet. The stock LK hook at
     HOOK_TARGET_INIT_CALL (caller 0xFFFF000050F04A2C, stock target
     0xFFFF000050F46378) must branch to a loader stub that loads
@@ -38,13 +52,24 @@ import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import cert2
 import mkimg
+import patches
 from mkimg import Container, MkimgError, Subpartition
 
-# Max U-Boot size, from advan-x1-uboot/scripts/build.sh:
-# lk.img subpartition at 0x210000..0x400000, minus 512 mkimg header,
-# minus 64 Loki header: 2,031,040 bytes. Cap at 1,966,080, 64 KiB headroom.
-MAX_UBOOT_BYTES = 1966080
+
+def apply_cert_config(cert_mode, allow_no_cert, subpartitions):
+    """Apply board cert2 bypass mode, or fail closed if none is set."""
+    if cert_mode is None or cert_mode == "none":
+        if not allow_no_cert:
+            raise PackError(
+                "no cert config for this board (cert.mode is empty); "
+                "refusing to pack (use --allow-no-cert for fixtures only)")
+        return []
+    if cert_mode not in cert2.CERT_BYPASS_MODES:
+        raise PackError("unsupported cert mode %r (expected %s)"
+                        % (cert_mode, ", ".join(cert2.CERT_BYPASS_MODES)))
+    return cert2.apply_cert2_overrides(subpartitions, cert_mode)
 
 
 class PackError(Exception):
@@ -92,7 +117,8 @@ def make_loki_subpart(raw_payload, build_id, maddr=0):
     )
 
 
-def pack(board, stock_path, out_path, uboot_path, strict_sha=False):
+def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
+         allow_no_cert=False, allow_no_patches=False):
     data = load_board(board)
     container_size = parse_int(data["container_size"])
 
@@ -109,15 +135,47 @@ def pack(board, stock_path, out_path, uboot_path, strict_sha=False):
         uboot_raw = f.read()
     if not uboot_raw:
         raise PackError("u-boot.bin is empty: %s" % uboot_path)
-    if len(uboot_raw) > MAX_UBOOT_BYTES:
-        raise PackError("u-boot.bin is %d bytes, over the cap %d"
-                        % (len(uboot_raw), MAX_UBOOT_BYTES))
+    # No legacy size cap. The real limit is the container, checked
+    # below: packed blob must fit container_size.
 
     stock = Container.parse(stock_raw)
     if stock.has("loki"):
         raise PackError("stock container already has a 'loki' subpartition")
     if stock.find_subpartition("lk") is None:
         raise PackError("stock container needs a 'lk' subpartition")
+
+    # Security patches first, on stock subpartitions only, fail closed
+    # on count mismatch. Then cert2, on stock subpartitions only
+    # (loki is not added yet, and cert skips Loki subpartitions).
+    # Then the free space is computed from what is actually occupied.
+    if not allow_no_patches:
+        hits = patches.apply_board_patches(stock.subpartitions, data)
+        print("pack.py: security patches applied: %d hits" % len(hits))
+
+    cert_mode = (data.get("cert") or {}).get("mode")
+    overridden = apply_cert_config(cert_mode, allow_no_cert,
+                                   list(stock.subpartitions))
+    if overridden:
+        print("pack.py: cert2 override applied to: %s" % ", ".join(overridden))
+
+    # Size cap: container minus occupied. Occupied is the stock
+    # subpartitions, after patches and cert2, serialised with
+    # their mkimg headers and alignment padding. The loki
+    # subpartition itself needs 512 mkimg header + 64 Loki
+    # header, and its payload is padded to 16 bytes.
+    occupied = len(Container(stock.subpartitions).to_bytes())
+    available = container_size - occupied - mkimg.MKIMG_HDR_SZ - mkimg.LOKI_HEADER.size
+    available = (available // 16) * 16
+    if len(uboot_raw) > available:
+        raise PackError(
+            "u-boot.bin is %d bytes, over the free space %d bytes "
+            "(container %d - occupied %d - mkimg header %d - Loki header %d)"
+            % (len(uboot_raw), available, container_size, occupied,
+               mkimg.MKIMG_HDR_SZ, mkimg.LOKI_HEADER.size))
+    print("pack.py: free space for u-boot: %d bytes "
+          "(container %d - occupied %d - headers %d)"
+          % (available, container_size, occupied,
+             mkimg.MKIMG_HDR_SZ + mkimg.LOKI_HEADER.size))
 
     build_id = derive_build_id(board)
     lk_maddr = parse_int(data["lk"]["load_addr"]) & 0xFFFFFFFF
@@ -166,15 +224,21 @@ def verify(board, path):
     if version != mkimg.LOKI_SUBPART_VERSION:
         raise PackError("verify: 'loki' has Loki header version %d, expected %d"
                         % (version, mkimg.LOKI_SUBPART_VERSION))
-    if pay_sz == 0 or pay_sz > MAX_UBOOT_BYTES:
+    if pay_sz == 0 or pay_sz > container_size:
         raise PackError("verify: 'loki' payload size %d outside 1..%d"
-                        % (pay_sz, MAX_UBOOT_BYTES))
+                        % (pay_sz, container_size))
     if pay_off + pay_sz != len(raw_sp):
         raise PackError("verify: 'loki' payload length mismatch")
     actual_crc = zlib.crc32(raw_sp[pay_off:pay_off + pay_sz]) & 0xFFFFFFFF
     if actual_crc != hdr_crc:
         raise PackError("verify: 'loki' CRC32 mismatch (0x%08x != 0x%08x)"
                         % (actual_crc, hdr_crc))
+
+    cert_mode = (data.get("cert") or {}).get("mode")
+    if cert_mode in cert2.CERT_BYPASS_MODES:
+        verified = cert2.verify_cert2_overrides(cont.subpartitions, cert_mode)
+        if verified:
+            print("verify: cert2 OK for: %s" % ", ".join(verified))
 
     print("verify: %s OK (subpartition, build_id sha256 %s, u-boot %d bytes)"
           % (board, build_id.hex(), pay_sz))
@@ -192,6 +256,10 @@ def main(argv=None):
     ap.add_argument("--verify", metavar="FILE", help="verify a packed container")
     ap.add_argument("--strict-sha", action="store_true",
                     help="verify stock SHA-256 matches board.json")
+    ap.add_argument("--allow-no-cert", action="store_true",
+                    help="pack without a cert config (fixtures only)")
+    ap.add_argument("--allow-no-patches", action="store_true",
+                    help="skip static security patches")
     args = ap.parse_args(argv)
 
     try:
@@ -201,9 +269,12 @@ def main(argv=None):
         if not args.stock or not args.out or not args.uboot:
             ap.error("pack needs --stock, --out, and --uboot")
         pack(args.board, args.stock, args.out, args.uboot,
-             strict_sha=args.strict_sha)
+             strict_sha=args.strict_sha,
+             allow_no_cert=args.allow_no_cert,
+             allow_no_patches=args.allow_no_patches)
         return 0
-    except (PackError, MkimgError) as e:
+    except (PackError, MkimgError, patches.PatchVerificationError,
+            cert2.Cert2VerificationError) as e:
         print("pack.py: error: %s" % e, file=sys.stderr)
         return 1
 

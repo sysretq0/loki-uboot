@@ -1,1 +1,141 @@
-{"_note":"Board facts for ADVAN X1 (MT6789, aarch64). No stock LK symbols, no cave, no security_patch_rules. Facts only, no defaults for facts.","arch":"aarch64","board":"advan_x1","chainload":{"part_lk":"lk","part_lk_a":"lk_a","part_lk_b":"lk_b","phys_base":"0x60000000"},"container_size":4194304,"device":"X1","display":{"bpp":32,"fb_base":"0xFE007000","height":2460,"stride":4352,"width":1080},"hook":{"HOOK_BL2_EXT_STAGING":{"address":"0xFFFF000062F04EE8","function":"app_load_bl33","in":"bl2_ext, EL3, before stock LK is loaded"},"HOOK_TARGET_INIT_CALL":{"caller_va":"0xFFFF000050F04A2C","in":"bootstrap2(), after platform_init(), before apps_init()","stock_target_va":"0xFFFF000050F46378"},"choices":["HOOK_TARGET_INIT_CALL","HOOK_BL2_EXT_STAGING"],"default":"HOOK_TARGET_INIT_CALL"},"key_combination":["VOL_DOWN"],"keycodes":{"POWER":2,"VOL_DOWN":1,"VOL_UP":6},"lk":{"load_addr":"0xFFFF000050F00000","payload_size":667424},"manufacturer":"Advan","preboot_gpio_high":[108,109],"registers":{"DISP_OVL0_BASE":"0x14005000","DISP_OVL0_L0_ADDR_OFFSET":"0xF40","FRAMEBUFFER_PHYS_0":"0xFE007000","GPIO_BASE":"0x10005000","KEYPAD_BASE":"0x10010000","PWRAP_BASE":"0x10026000","UART0_BASE":"0x11002000","WDT_BASE":"0x10007000","WDT_NONRST_REG2":"0x10007024"},"schema_version":4,"soc":"mt6789","status":"scaffold","stock_lk_sha256":"a11516b640cfdadfc616dcca9db0160ad72dd473a035830b08ed5802883ae834"}
+{
+  "_note": "Board facts for ADVAN X1 (MT6789, aarch64). No stock LK symbols, no cave. Facts only, no defaults for facts. cert and security_patch_rules are from loki-bootloader verified board.",
+  "arch": "aarch64",
+  "board": "advan_x1",
+  "cert": {
+    "mode": "override"
+  },
+  "chainload": {
+    "part_lk": "lk",
+    "part_lk_a": "lk_a",
+    "part_lk_b": "lk_b",
+    "phys_base": "0x60000000"
+  },
+  "container_size": 4194304,
+  "device": "X1",
+  "display": {
+    "bpp": 32,
+    "fb_base": "0xFE007000",
+    "height": 2460,
+    "stride": 4352,
+    "width": 1080
+  },
+  "hook": {
+    "HOOK_BL2_EXT_STAGING": {
+      "address": "0xFFFF000062F04EE8",
+      "function": "app_load_bl33",
+      "in": "bl2_ext, EL3, before stock LK is loaded"
+    },
+    "HOOK_TARGET_INIT_CALL": {
+      "caller_va": "0xFFFF000050F04A2C",
+      "in": "bootstrap2(), after platform_init(), before apps_init()",
+      "stock_target_va": "0xFFFF000050F46378"
+    },
+    "choices": [
+      "HOOK_TARGET_INIT_CALL",
+      "HOOK_BL2_EXT_STAGING"
+    ],
+    "default": "HOOK_TARGET_INIT_CALL"
+  },
+  "key_combination": [
+    "VOL_DOWN"
+  ],
+  "keycodes": {
+    "POWER": 2,
+    "VOL_DOWN": 1,
+    "VOL_UP": 6
+  },
+  "lk": {
+    "load_addr": "0xFFFF000050F00000",
+    "payload_size": 667424
+  },
+  "manufacturer": "Advan",
+  "preboot_gpio_high": [
+    108,
+    109
+  ],
+  "registers": {
+    "DISP_OVL0_BASE": "0x14005000",
+    "DISP_OVL0_L0_ADDR_OFFSET": "0xF40",
+    "FRAMEBUFFER_PHYS_0": "0xFE007000",
+    "GPIO_BASE": "0x10005000",
+    "KEYPAD_BASE": "0x10010000",
+    "PWRAP_BASE": "0x10026000",
+    "UART0_BASE": "0x11002000",
+    "WDT_BASE": "0x10007000",
+    "WDT_NONRST_REG2": "0x10007024"
+  },
+  "schema_version": 4,
+  "security_patch_rules": [
+    {
+      "description": "Report AVB GREEN verified-boot state (skip ORANGE warning delay)",
+      "name": "force_green_state",
+      "needle": "00d109b9c0035fd6",
+      "replacement": "1fd109b9c0035fd6",
+      "targets": [
+        "lk",
+        "bl2_ext",
+        "aee"
+      ]
+    },
+    {
+      "description": "Prevent seccfg relock",
+      "name": "dont_relock_seccfg",
+      "needle": "fd7bbea9f30b00f9fd030091f303002a28008052",
+      "replacement": "00008052c0035fd61f2003d51f2003d51f2003d5",
+      "targets": [
+        "lk",
+        "bl2_ext",
+        "aee"
+      ]
+    },
+    {
+      "description": "Return vfy_policy=0",
+      "name": "sec_get_vfy_policy",
+      "needle": "000100b4fd7bbfa9",
+      "replacement": "00008052c0035fd6",
+      "targets": [
+        "lk",
+        "bl2_ext",
+        "aee"
+      ]
+    },
+    {
+      "description": "Bypass LK/bl2_ext/aee security verification check",
+      "name": "bypass_security_control",
+      "needle": "e80b40b91f0d007121010054",
+      "replacement": "e80b40b91f0d00711f2003d5",
+      "targets": [
+        "lk",
+        "bl2_ext",
+        "aee"
+      ]
+    },
+    {
+      "description": "Disable WXN bit in SCTLR_EL1 so executable patches stay writable/runnable",
+      "name": "disable_sctlr_wxn",
+      "needle": "29016db2091018d5",
+      "replacement": "1f2003d5091018d5",
+      "targets": [
+        "lk",
+        "bl2_ext",
+        "aee"
+      ]
+    }
+  ],
+  "security_patches": {
+    "aee:bypass_security_control": 1,
+    "aee:disable_sctlr_wxn": 1,
+    "aee:sec_get_vfy_policy": 1,
+    "bl2_ext:disable_sctlr_wxn": 1,
+    "bl2_ext:sec_get_vfy_policy": 1,
+    "lk:bypass_security_control": 1,
+    "lk:disable_sctlr_wxn": 1,
+    "lk:dont_relock_seccfg": 1,
+    "lk:force_green_state": 1,
+    "lk:sec_get_vfy_policy": 1
+  },
+  "soc": "mt6789",
+  "status": "scaffold",
+  "stock_lk_sha256": "a11516b640cfdadfc616dcca9db0160ad72dd473a035830b08ed5802883ae834"
+}

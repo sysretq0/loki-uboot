@@ -40,7 +40,12 @@ BOARD="${BOARD:-advan_x1}"
 OUT="${OUT:-$REPO/build}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 MODE="${1:-build}"
-MAX_UBOOT_BYTES=1966080
+# No legacy size cap. The old 1,966,080-byte cap, from
+# advan-x1-uboot, assumed a fixed 0x210000..0x400000 window.
+# The cap is computed at pack time: container_size minus
+# what is occupied, stock subpartitions after security
+# patches and cert2, plus the loki 512-byte mkimg header
+# and 64-byte Loki header. Build only reports the size here.
 
 # Toolchain: prefer the workspace ARM GNU toolchain, then PATH.
 if [ -z "${CROSS_COMPILE:-}" ]; then
@@ -77,12 +82,9 @@ make -C "$REPO" O="$OUT" -j"$JOBS"
 UBOOT_BIN="$OUT/u-boot.bin"
 SIZE=$(wc -c < "$UBOOT_BIN")
 echo "== Built $UBOOT_BIN ($SIZE bytes) =="
-if [ "$SIZE" -gt "$MAX_UBOOT_BYTES" ]; then
-    echo "FATAL: u-boot.bin ($SIZE bytes) exceeds Loki subpartition cap ($MAX_UBOOT_BYTES bytes)!" >&2
-    exit 1
-fi
+echo "== No legacy size cap; pack.py checks the container limit =="
 (cd "$OUT" && sha256sum u-boot.bin u-boot.dtb > sha256sums.txt && cat sha256sums.txt)
-echo "== Build OK (fits Loki 0x210000 subpartition) =="
+echo "== Build OK =="
 
 if [ "$MODE" = "build" ]; then
     exit 0
