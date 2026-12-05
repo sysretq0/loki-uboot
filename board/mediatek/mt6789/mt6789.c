@@ -14,7 +14,9 @@
 #include <asm/arch/mt6789.h>
 #include <asm/io.h>
 #include <linux/libfdt.h>
+#if IS_ENABLED(CONFIG_LOKI_SEC)
 #include "sec.h"
+#endif
 
 /* MT6789 DISP_OVL0 active Layer 0 physical framebuffer address register */
 #define MT6789_OVL0_L0_ADDR	0x14005f40
@@ -102,9 +104,13 @@ int board_fix_fdt(void *rw_fdt_blob)
  * Add it as a no-map reserved-memory node. The ring base is provisional
  * (see loki/sec/targets/mt6789/target_config.h). If the base changes,
  * sec.h must change with it.
+ *
+ * Only when CONFIG_LOKI_SEC is set. Without sec there is no ring,
+ * so there is nothing to reserve.
  */
 int ft_board_setup(void *blob, struct bd_info *bd)
 {
+#if IS_ENABLED(CONFIG_LOKI_SEC)
 	int parent, node;
 	fdt32_t reg[4];
 
@@ -128,6 +134,11 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 	fdt_setprop_empty(blob, node, "no-map");
 
 	return 0;
+#else
+	(void)blob;
+	(void)bd;
+	return 0;
+#endif
 }
 
 int board_init(void)
@@ -164,8 +175,12 @@ int board_late_init(void)
 	 * `para` partition says so. This must run after storage is up
 	 * (so the `para` partition can be read) and before firmware
 	 * loading, so the early SMCs are captured. If sec is not
-	 * enabled, this is a no-op. */
+	 * enabled, this is a no-op. Only when sec was built in
+	 * (CONFIG_LOKI_SEC); without the hook there is nothing to
+	 * enable. */
+#if IS_ENABLED(CONFIG_LOKI_SEC)
 	loki_sec_early_enable();
+#endif
 
 	return 0;
 }

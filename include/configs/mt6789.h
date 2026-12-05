@@ -80,6 +80,18 @@
  * 0x60000000 and clear of the kernel at 0x40000000
  * and the DTB at 0x47c80000.
  */
+/* Loki Firmware menu entry command. When sec was built in
+ * (CONFIG_LOKI_SEC), the entry toggles sec and shows its status
+ * and ring. When sec was not built in, there is no sec command,
+ * so the entry says so and returns to the menu. This must be a
+ * separate macro: #ifdef cannot appear inside the
+ * CFG_EXTRA_ENV_SETTINGS string continuation below. */
+#ifdef CONFIG_LOKI_SEC
+#define LOKI_FIRMWARE_MENU_CMD "sec toggle; sec status; sec ring 16; "
+#else
+#define LOKI_FIRMWARE_MENU_CMD "echo Loki sec is not built in (CONFIG_LOKI_SEC is not set); "
+#endif
+
 #define CFG_EXTRA_ENV_SETTINGS \
 	"stdin=serial,button-kbd\0" \
 	"stdout=serial,vidconsole\0" \
@@ -109,7 +121,7 @@
 		"bootmeth order efi efi_mgr; " \
 		"bootflow scan -lb; pause; run menucmd\0" \
 	"bootmenu_3=Loki Firmware=" \
-		"sec toggle; sec status; sec ring 16; " \
+		LOKI_FIRMWARE_MENU_CMD \
 		"pause; run menucmd\0" \
 	"bootmenu_4=USB Fastboot Mode=" \
 		"echo Starting USB Fastboot (scsi 2)...; " \

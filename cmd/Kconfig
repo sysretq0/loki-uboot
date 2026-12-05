@@ -2566,9 +2566,12 @@ config CMD_PAUSE
 
 config CMD_SEC
 	bool "sec command"
+	depends on LOKI_SEC
 	help
 	  Loki sec (EL3) SMC tracer control: status, on, off, toggle, ring.
 	  Talks to the Stage-1 EL3 hook via Loki's private SiP FID.
+	  Only available when CONFIG_LOKI_SEC is set; without the
+	  hook there is nothing for this command to talk to.
 
 config CMD_RNG
 	bool "rng command"
