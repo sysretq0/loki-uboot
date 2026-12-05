@@ -47,7 +47,8 @@
     "bio_close": "0xFFFF000050F55D0C",
     "bio_open_by_label": "0xFFFF000050F55D7C",
     "bio_read": "0xFFFF000050F55E08",
-    "detect_key": "0xFFFF000050F5B940"
+    "detect_key": "0xFFFF000050F5B940",
+    "get_suffix": "0xFFFF000050F14690"
   },
   "manufacturer": "Advan",
   "preboot_gpio_high": [

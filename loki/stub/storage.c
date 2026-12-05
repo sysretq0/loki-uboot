@@ -7,10 +7,14 @@
  * payload/loki/storage.c, loki_load_verified_subpart().
  *
  * v1 only: no TUI, no sec/hyp, no stock firmware load.
- * It reads the active slot (from the misc BCB) first, then
- * the plain `lk` partition. It never tries the other slot:
- * each slot is self-contained, loading the other slot's
- * payload would boot the wrong slot's U-Boot.
+ * It reads the active slot from LK's own get_suffix(),
+ * like original Loki, then the plain `lk` partition.
+ * It never tries the other slot: each slot is
+ * self-contained, loading the other slot's payload would
+ * boot the wrong slot's U-Boot.
+ * Test build: get_suffix replaces the stub's own misc
+ * BCB parse, to find out whether that BCB read is what
+ * breaks the load. The BCB parser is in git history.
  * It finds the `loki` subpartition by walking the mkimg
  * container by name, like loki-bootloader. The offset is
  * computed by the packer, it is not a board fact. A fixed
@@ -138,39 +142,23 @@ static uint32_t stub_crc32(const uint8_t *data, uint32_t len)
 	return ~crc;
 }
 
-static int loki_stub_read_bcb_slot(char *suffix_out)
+typedef const char *(*lk_get_suffix_fn)(void);
+
+/* Test build: get the active slot from LK itself, like
+ * original Loki, instead of parsing the misc BCB in the
+ * stub. get_suffix reads the BCB itself and returns "_a"
+ * or "_b". If it returns nothing usable, the caller tries
+ * plain `lk` only. It never guesses a slot. The BCB
+ * parser this replaces is in git history (commit
+ * 64d176639eb and earlier). */
+static int loki_stub_get_slot(char *suffix_out)
 {
-	lk_bio_open_fn fn_open = (lk_bio_open_fn)LOKI_LK_BIO_OPEN_BY_LABEL;
-	lk_bio_read_fn fn_read = (lk_bio_read_fn)LOKI_LK_BIO_READ;
-	lk_bio_close_fn fn_close = (lk_bio_close_fn)LOKI_LK_BIO_CLOSE;
-	uint8_t buf[4096];
-	void *dev = fn_open("misc");
-	if (!dev)
-		return -1;
-	if (fn_read(dev, buf, 0, sizeof(buf)) != (long)sizeof(buf)) {
-		fn_close(dev);
-		return -1;
-	}
-	fn_close(dev);
-	uint8_t *field = buf + 2048;
-	uint32_t magic = *(uint32_t *)(field + 4);
-	if (magic != 0x42414342U)
-		return -1;
-	if (field[8] != 1)
-		return -1;
-	if (field[0] != '_' || (field[1] != 'a' && field[1] != 'b'))
-		return -1;
-	uint32_t crc_stored = *(uint32_t *)(field + 28);
-	uint32_t crc = 0xFFFFFFFFU;
-	for (int i = 0; i < 28; i++) {
-		crc ^= field[i];
-		for (int b = 0; b < 8; b++)
-			crc = (crc >> 1) ^ (0xEDB88320U & -(crc & 1U));
-	}
-	if ((~crc) != crc_stored)
+	lk_get_suffix_fn fn = (lk_get_suffix_fn)LOKI_LK_GET_SUFFIX;
+	const char *s = fn();
+	if (!s || s[0] != '_' || (s[1] != 'a' && s[1] != 'b') || s[2] != '\0')
 		return -1;
 	suffix_out[0] = '_';
-	suffix_out[1] = field[1];
+	suffix_out[1] = s[1];
 	suffix_out[2] = '\0';
 	return 0;
 }
@@ -181,7 +169,7 @@ int loki_stub_load_loki(uint8_t *dst, uint32_t max_sz,
 	char suffix[3];
 	const char *parts[2];
 	int nparts;
-	if (loki_stub_read_bcb_slot(suffix) == 0) {
+	if (loki_stub_get_slot(suffix) == 0) {
 		parts[0] = (suffix[1] == 'b') ? "lk_b" : "lk_a";
 		parts[1] = "lk";
 		nparts = 2;
