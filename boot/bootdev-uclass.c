@@ -24,10 +24,10 @@
 enum {
 	/*
 	 * Set some sort of limit on the number of partitions a bootdev can
-	 * have. Note that for disks this limits the partitions numbers that
-	 * are scanned to 1..MAX_BOOTFLOWS_PER_BOOTDEV
+	 * have. Note that for disks this limits the partition numbers that
+	 * are scanned to 1..MAX_PART_PER_BOOTDEV.
 	 */
-	MAX_PART_PER_BOOTDEV	= 30,
+	MAX_PART_PER_BOOTDEV	= MAX_SEARCH_PARTITIONS,
 
 	/* Maximum supported length of the "boot_targets" env string */
 	BOOT_TARGETS_MAX_LEN	= 100,
@@ -102,7 +102,7 @@ int bootdev_find_in_blk(struct udevice *dev, struct udevice *blk,
 	int ret;
 
 	/* Sanity check */
-	if (iter->part >= MAX_PART_PER_BOOTDEV)
+	if (iter->part > MAX_PART_PER_BOOTDEV)
 		return log_msg_ret("max", -ESHUTDOWN);
 
 	bflow->blk = blk;
@@ -169,8 +169,7 @@ int bootdev_find_in_blk(struct udevice *dev, struct udevice *blk,
 
 	/* if there are bootable partitions, scan only those */
 	} else if ((iter->flags & BOOTFLOWIF_ONLY_BOOTABLE) &&
-		   iter->first_bootable >= 0 &&
-		   (iter->first_bootable ? !info.bootable : iter->part != 1)) {
+		   iter->first_bootable > 0 && !info.bootable) {
 		log_debug("Skipping non-bootable partition %d\n", iter->part);
 		return log_msg_ret("boot", -EINVAL);
 	} else {

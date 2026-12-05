@@ -106,13 +106,7 @@ static int ufs_mtk_pre_link(struct ufs_hba *hba)
 
 	tmp &= ~(1 << 6);
 
-	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(VS_SAVEPOWERCONTROL), tmp);
-	if (ret)
-		return ret;
-
-	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_SCRAMBLING), tmp);
-
-	return ret;
+	return ufshcd_dme_set(hba, UIC_ARG_MIB(VS_SAVEPOWERCONTROL), tmp);
 }
 
 static void ufs_mtk_cfg_unipro_cg(struct ufs_hba *hba, bool enable)
@@ -329,14 +323,20 @@ static int ufs_mtk_init(struct ufs_hba *hba)
 		goto err_clk_enable;
 	}
 
-	err = generic_phy_power_on(&priv->mphy);
-	if (err) {
-		dev_err(hba->dev, "%s: phy init failed, err = %d\n",
-			__func__, err);
-		goto err_phy_power_on;
+	if (generic_phy_valid(&priv->mphy)) {
+		err = generic_phy_power_on(&priv->mphy);
+		if (err) {
+			dev_err(hba->dev, "%s: phy init failed, err = %d\n",
+				__func__, err);
+			goto err_phy_power_on;
+		}
 	}
 
-	ufs_mtk_setup_ref_clk(hba, true);
+	if ((ufshcd_readl(hba, REG_CONTROLLER_ENABLE) & CONTROLLER_ENABLE) &&
+	    (ufshcd_readl(hba, REG_CONTROLLER_STATUS) & DEVICE_PRESENT))
+		hba->quirks |= UFSHCD_QUIRK_KEEP_LINK_ACTIVE;
+	else
+		ufs_mtk_setup_ref_clk(hba, true);
 	ufs_mtk_get_hw_ip_version(hba);
 
 	return 0;
@@ -348,11 +348,32 @@ err_clk_enable:
 	return err;
 }
 
+static int ufs_mtk_check_sip_res(struct ufs_hba *hba,
+				 const struct arm_smccc_res *res)
+{
+	long ret = (long)res->a0;
+
+	if (ret == ARM_SMCCC_RET_NOT_SUPPORTED) {
+		dev_err(hba->dev, "UFS SiP reset SMC not supported\n");
+		return -EOPNOTSUPP;
+	}
+	if (ret < 0) {
+		dev_err(hba->dev, "UFS SiP reset SMC failed: %ld\n", ret);
+		return -EIO;
+	}
+
+	return 0;
+}
+
 static int ufs_mtk_device_reset(struct ufs_hba *hba)
 {
 	struct arm_smccc_res res;
+	int ret;
 
 	ufs_mtk_device_reset_ctrl(0, res);
+	ret = ufs_mtk_check_sip_res(hba, &res);
+	if (ret)
+		return ret;
 
 	/*
 	 * The reset signal is active low. UFS devices shall detect
@@ -364,6 +385,9 @@ static int ufs_mtk_device_reset(struct ufs_hba *hba)
 	udelay(13);
 
 	ufs_mtk_device_reset_ctrl(1, res);
+	ret = ufs_mtk_check_sip_res(hba, &res);
+	if (ret)
+		return ret;
 
 	/* Some devices may need time to respond to rst_n */
 	mdelay(13);

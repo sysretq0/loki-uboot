@@ -9,6 +9,18 @@ config SYS_VENDOR
 choice
 	prompt "MediaTek board select"
 
+config TARGET_MT6789
+	bool "MediaTek MT6789 (Helio G99) SoC"
+	select ARM64
+	select ARM_PSCI_FW
+	select SYSRESET
+	select SYSRESET_PSCI
+	help
+	  The MediaTek MT6789 (Helio G99 / MT8781) is an ARM64 SoC with two
+	  Cortex-A76 performance cores and six Cortex-A55 efficiency cores,
+	  including UFS 2.2, USB 2.0 MUSB, UART, SPI, I2C, PMIC wrapper,
+	  and MIPI-DSI display subsystem.
+
 config TARGET_MT7622
 	bool "MediaTek MT7622 SoC"
 	select ARM64
@@ -187,6 +199,7 @@ endif
 
 config SYS_BOARD
 	string "Board name"
+	default "mt6789" if TARGET_MT6789
 	default "mt7622" if TARGET_MT7622
 	default "mt7623" if TARGET_MT7623
 	default "mt7629" if TARGET_MT7629
@@ -205,6 +218,7 @@ config SYS_BOARD
 	  be used.
 
 config SYS_CONFIG_NAME
+	default "mt6789" if TARGET_MT6789
 	default "mt7623" if TARGET_MT7623
 	default "mt7629" if TARGET_MT7629
 	default "mt7981" if TARGET_MT7981

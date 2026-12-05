@@ -694,6 +694,12 @@ enum ufshcd_quirks {
 	 * single doorbell mode.
 	 */
 	UFSHCD_QUIRK_BROKEN_LSDBS_CAP			= 1 << 25,
+
+	/*
+	 * Keep a pre-initialized UFSHCI controller and UniPro link active
+	 * when chainloaded from an earlier bootloader stage.
+	 */
+	UFSHCD_QUIRK_KEEP_LINK_ACTIVE			= 1 << 26,
 };
 
 struct ufs_hba {

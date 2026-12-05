@@ -10,6 +10,7 @@
 #include <clk.h>
 #include <dm.h>
 #include <dm/device_compat.h>
+#include <dm/lists.h>
 #include <linux/bitfield.h>
 #include <linux/err.h>
 #include <power/pmic.h>
@@ -282,6 +283,19 @@ enum pwrap_regs {
 	PWRAP_INT1_FLG,
 	PWRAP_INT1_CLR,
 	PWRAP_WDT_SRC_EN_1,
+};
+
+static int mt6789_regs[] = {
+	[PWRAP_INIT_DONE2] =		0x0,
+	[PWRAP_TIMER_EN] =		0x3E4,
+	[PWRAP_INT_EN] =		0x450,
+	[PWRAP_INT_FLG] =		0x458,
+	[PWRAP_INT_CLR] =		0x45C,
+	[PWRAP_WACS2_CMD] =		0x880,
+	[PWRAP_SWINF_2_WDATA_31_0] =	0x884,
+	[PWRAP_SWINF_2_RDATA_31_0] =	0x894,
+	[PWRAP_WACS2_VLDCLR] =		0x8A4,
+	[PWRAP_WACS2_RDATA] =		0x8A8,
 };
 
 static int mt8195_regs[] = {
@@ -803,7 +817,7 @@ static int mtk_pwrap_probe(struct udevice *dev)
 
 static int mtk_pwrap_bind(struct udevice *dev)
 {
-	ofnode pmic_node, regulators_node;
+	ofnode pmic_node, regulators_node, keys_node;
 	int children;
 	const struct pmic_child_info *pmic_children_info;
 
@@ -832,6 +846,14 @@ static int mtk_pwrap_bind(struct udevice *dev)
 			dev_dbg(dev, "no children found\n");
 	} else {
 		dev_dbg(dev, "regulators subnode not found\n");
+	}
+
+	keys_node = ofnode_find_subnode(pmic_node, "keys");
+	if (ofnode_valid(keys_node) && ofnode_is_enabled(keys_node)) {
+		int ret = lists_bind_fdt(dev, keys_node, NULL, NULL, false);
+
+		if (ret && ret != -ENOENT)
+			dev_dbg(dev, "failed to bind PMIC keys: %d\n", ret);
 	}
 
 	return 0;
@@ -868,6 +890,14 @@ static struct dm_pmic_ops mtk_pwrap_ops = {
 	.write = mtk_pwrap_write,
 };
 
+static const struct pmic_wrapper_type pwrap_mt6789 = {
+	.regs = mt6789_regs,
+	.arb_en_all = 0x777f,
+	.spi_w = PWRAP_MAN_CMD_SPI_WRITE,
+	.wdt_src = PWRAP_WDT_SRC_MASK_ALL,
+	.caps = PWRAP_CAP_ARB,
+};
+
 static const struct pmic_wrapper_type pwrap_mt8195 = {
 	.regs = mt8195_regs,
 	.arb_en_all = 0x777f, /* NEED CONFIRM */
@@ -885,6 +915,7 @@ static const struct pmic_wrapper_type pwrap_mt8365 = {
 };
 
 static const struct udevice_id mtk_pwrap_ids[] = {
+	{ .compatible = "mediatek,mt6789-pwrap", .data = (ulong)&pwrap_mt6789 },
 	{ .compatible = "mediatek,mt8195-pwrap", .data = (ulong)&pwrap_mt8195 },
 	{ .compatible = "mediatek,mt8365-pwrap", .data = (ulong)&pwrap_mt8365 },
 	{ .compatible = "mediatek,mt8366-pwrap", .data = (ulong)&pwrap_mt8195 },

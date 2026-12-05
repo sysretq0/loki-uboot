@@ -1,0 +1,15 @@
+ADVAN X1 (MEDIATEK MT6789 / HELIO G99)
+M:	sysretq0 <sysretq0@proton.me>
+S:	Maintained
+F:	arch/arm/dts/mt6789.dtsi
+F:	arch/arm/dts/mt6789-advan-x1.dts
+F:	arch/arm/include/asm/arch-mediatek/mt6789.h
+F:	arch/arm/mach-mediatek/mt6789/
+F:	board/mediatek/mt6789/
+F:	configs/mt6789_advan_x1_defconfig
+F:	drivers/button/button-mtk-keys.c
+F:	drivers/clk/mediatek/clk-mt6789.c
+F:	drivers/usb/musb-new/mediatek.c
+F:	include/configs/mt6789.h
+F:	include/dt-bindings/clock/mt6789-clk.h
+F:	include/dt-bindings/reset/mt6789-resets.h

@@ -20,6 +20,7 @@
 #include <asm/io.h>
 #include <asm/types.h>
 #include <linux/err.h>
+#include <linux/iopoll.h>
 #include <linux/printk.h>
 
 struct mtk_serial_regs {
@@ -97,6 +98,7 @@ struct mtk_serial_priv {
 	u32 fixed_clk_rate;
 	bool force_highspeed;
 	bool upstream_highspeed_logic;
+	bool tx_disabled;
 };
 
 static const unsigned short fraction_l_mapping[] = {
@@ -182,6 +184,12 @@ set_baud:
 
 static int _mtk_serial_putc(struct mtk_serial_priv *priv, const char ch)
 {
+	if (priv->tx_disabled) {
+		if (!(readl(&priv->regs->lsr) & UART_LSR_THRE))
+			return 0;
+		priv->tx_disabled = false;
+	}
+
 	if (!(readl(&priv->regs->lsr) & UART_LSR_THRE))
 		return -EAGAIN;
 
@@ -205,6 +213,8 @@ static int _mtk_serial_pending(struct mtk_serial_priv *priv, bool input)
 {
 	if (input)
 		return (readl(&priv->regs->lsr) & UART_LSR_DR) ? 1 : 0;
+	else if (priv->tx_disabled)
+		return 0;
 	else
 		return (readl(&priv->regs->lsr) & UART_LSR_THRE) ? 0 : 1;
 }
@@ -252,6 +262,10 @@ static int mtk_serial_pending(struct udevice *dev, bool input)
 static int mtk_serial_probe(struct udevice *dev)
 {
 	struct mtk_serial_priv *priv = dev_get_priv(dev);
+	u32 val;
+
+	clk_enable(&priv->clk);
+	clk_enable(&priv->clk_bus);
 
 	/* Disable interrupt */
 	writel(0, &priv->regs->ier);
@@ -259,8 +273,13 @@ static int mtk_serial_probe(struct udevice *dev)
 	writel(UART_MCRVAL, &priv->regs->mcr);
 	writel(UART_FCRVAL, &priv->regs->fcr);
 
-	clk_enable(&priv->clk);
-	clk_enable(&priv->clk_bus);
+	/*
+	 * Detect a gated or firewall-locked UART (e.g. after ATF BL31
+	 * kernel-stage transition) so serial_putc() does not spin forever
+	 * on -EAGAIN when LSR_THRE never asserts.
+	 */
+	if (readl_poll_timeout(&priv->regs->lsr, val, val & UART_LSR_THRE, 1000))
+		priv->tx_disabled = true;
 
 	return 0;
 }

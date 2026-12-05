@@ -39,6 +39,15 @@ config BUTTON_GPIO
 	  The GPIO driver must used driver model. Buttons are configured using
 	  the device tree.
 
+config BUTTON_MTK_KEYS
+	bool "MediaTek keypad and MT6358/MT6366 PMIC keys"
+	depends on BUTTON && ARCH_MEDIATEK
+	help
+	  Enable UCLASS_BUTTON support for MediaTek SoC matrix keypad keys
+	  (mediatek,mt6779-keypad using standard linux,keymap bindings) and
+	  MT6358/MT6366 PMIC power/home keys (mediatek,mt6358-keys) accessed
+	  through the parent MediaTek PMIC wrapper (pwrap) bus.
+
 config BUTTON_QCOM_PMIC
 	bool "Qualcomm power button"
 	depends on BUTTON
