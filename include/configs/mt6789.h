@@ -40,6 +40,16 @@
  * script/extlinux. That rework, or chainloading stock LK
  * from lk_a/lk_b, is the next step. Do not claim this
  * entry boots Android until it is tested on the phone.
+ *
+ * Slot, in the menu: the menu shows the active slot, from the
+ * misc BCB, before the menu appears. menucmd runs
+ * `bcb ab_select android_slot scsi 2:2 --no-dec` first, which
+ * prints "ANDROID: Booting slot: b" and sets android_slot.
+ * misc is partition 2 on UFS, scsi 2. --no-dec means it does
+ * not decrement tries. A "Show Slot" entry runs `bcb ab_dump`
+ * for the full BCB. The stub, in loki/stub/storage.c, reads
+ * the same BCB itself, with bio_read, so it loads the lk
+ * partition for the actual slot, not a guess.
  */
 #define CFG_EXTRA_ENV_SETTINGS \
 	"stdin=serial,button-kbd\0" \
@@ -56,7 +66,7 @@
 	"kernel_comp_size=0x02000000\0" \
 	"fit_addr_r=0x68000000\0" \
 	"ramdisk_addr_r=0x6b000000\0" \
-	"menucmd=bootmenu -1\0" \
+	"menucmd=bcb ab_select android_slot scsi 2:2 --no-dec; bootmenu -1\0" \
 	"bootmenu_0=Boot Android=" \
 		"bootmeth order android; " \
 		"bootflow scan -lb; pause; run menucmd\0" \
@@ -79,6 +89,8 @@
 		"echo USB CDC-ACM console active (run menucmd to return)\0" \
 	"bootmenu_6=Reboot=reset\0" \
 	"bootmenu_7=Power Off=poweroff\0" \
+	"bootmenu_8=Show Slot=" \
+		"bcb ab_dump scsi 2:2; pause; run menucmd\0" \
 	"bootmenu_delay=-1\0"
 
 #endif /* __MT6789_H */

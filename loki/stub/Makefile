@@ -33,7 +33,7 @@ OBJS := $(patsubst %.c,$(BUILD_DIR)/stub/%.o,$(SRCS_C)) \
 .PHONY: all clean
 all: $(BUILD_DIR)/loki-stub.bin
 
-$(BUILD_DIR)/stub/%.o: %.c stub.h lk_symbols.h ../include/entry.h ../include/config.h ../include/keypad.h ../include/uart.h
+$(BUILD_DIR)/stub/%.o: %.c stub.h ../boards/aarch64/advan_x1/board.h ../include/entry.h ../include/config.h ../include/keypad.h ../include/uart.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
