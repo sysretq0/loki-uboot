@@ -4,7 +4,9 @@
  *
  * One LK call: int detect_key(u16 keycode), non-zero is pressed.
  * Address is in board.h, LOKI_LK_DETECT_KEY, per LK version.
- * Keycodes: Vol Down 1, Vol Up 6, Power 2.
+ * Keycodes are per device, in board.h, LOKI_KEYCODE_*.
+ * Advan: Vol Down 1, Vol Up 6, Power 2. They are not
+ * portable: Infinix X689B is Vol Up 0, Power 8.
  *
  * This is essential, like bio_read. At HOOK_TARGET_INIT_CALL the
  * keypad is not init yet, so a raw KPD_MEM1 read always says
@@ -46,13 +48,13 @@ static bool key_held_once(uint32_t key_combination)
 
 		switch (key) {
 		case LOKI_KEY_VOL_DOWN:
-			code = 1;
+			code = LOKI_KEYCODE_VOL_DOWN;
 			break;
 		case LOKI_KEY_VOL_UP:
-			code = 6;
+			code = LOKI_KEYCODE_VOL_UP;
 			break;
 		case LOKI_KEY_POWER:
-			code = 2;
+			code = LOKI_KEYCODE_POWER;
 			break;
 		default:
 			return false;

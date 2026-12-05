@@ -100,6 +100,16 @@
  * is not init yet, so a raw KPD_MEM1 read always says released.
  * detect_key is LK's own function, it inits and debounces the
  * keypad and reads the PMIC keys too. */
-#define LOKI_LK_DETECT_KEY		0xFFFF000050F5B940ULL
+#define LOKI_LK_DETECT_KEY		0xFFFF000050F5B940UL
+
+/* detect_key keycodes, per device, NOT portable.
+ * Advan: Vol Down 1, Vol Up 6, Power 2.
+ * Infinix X689B: Vol Down 1, Vol Up 0, Power 8.
+ * Vol Down happens to be 1 on both, Vol Up and Power do not.
+ * Original Loki generated these per profile, loki-bootloader
+ * stores them per board in board.json "keycodes". */
+#define LOKI_KEYCODE_VOL_DOWN		1U
+#define LOKI_KEYCODE_VOL_UP		6U
+#define LOKI_KEYCODE_POWER		2U
 
 #endif
