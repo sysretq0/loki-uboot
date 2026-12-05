@@ -25,6 +25,7 @@
 #include <vsprintf.h>
 #include <linux/string.h>
 #include "../board/mediatek/mt6789/sec.h"
+#include "../board/mediatek/mt6789/sec_names.h"
 
 #define LOKI_SEC_FILTER_DEFAULT	((1U << 0) | (1U << 3))
 
@@ -107,13 +108,16 @@ static void sec_print_rec(u64 seq, const u64 *rec)
 	u32 flags = (u32)((rec[1] >> 48) & 0xFFFFU);
 	const char *ns = (flags & (1U << 2)) ? "N" : "S";
 	const char *early = (flags & (1U << 3)) ? "E" : " ";
+	char name[48];
 
-	printf("%5llu %12llu %08x %s%s cpu%u a1=%016llx r0=%016llx\n",
+	loki_smc_name(fid, name, sizeof(name));
+	printf("%5llu %12llu %08x %s%s cpu%u a1=%016llx r0=%016llx %s\n",
 	       (unsigned long long)seq,
 	       (unsigned long long)rec[0],
 	       fid, ns, early, cpu,
 	       (unsigned long long)rec[2],
-	       (unsigned long long)rec[6]);
+	       (unsigned long long)rec[6],
+	       name);
 }
 
 /* Ring dump filters. */
@@ -172,7 +176,7 @@ static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
 		/* Dump all matching records, in order. */
 		printf("sec: %s ring (%llu records):\n",
 		       name, (unsigned long long)write_seq);
-		printf("seq      cntpct       fid      NS  cpu  a1                 r0\n");
+		printf("seq      cntpct       fid      NS  cpu  a1                 r0                 name\n");
 		for (seq = start; seq < write_seq; seq++) {
 			u64 slot = seq % capacity;
 			u64 off = base_off + 64U + slot * 64U;
@@ -213,7 +217,7 @@ static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
 		}
 		printf("sec: %s ring (last %d of %llu records):\n",
 		       name, count, (unsigned long long)write_seq);
-		printf("seq      cntpct       fid      NS  cpu  a1                 r0\n");
+		printf("seq      cntpct       fid      NS  cpu  a1                 r0                 name\n");
 		for (i = count - 1; i >= 0; i--) {
 			u64 slot = seqs[i] % capacity;
 			u64 off = base_off + 64U + slot * 64U;
