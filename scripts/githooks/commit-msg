@@ -1,0 +1,22 @@
+#!/bin/sh
+# commit-msg hook: append Signed-off-by if missing.
+#
+# Installed by scripts/setup-githooks.sh, which sets
+# core.hooksPath to .githooks/ in this repo.
+# Uses the configured git identity, so the trailer is
+# "Signed-off-by: CoreShift <324514544+sysretq0@users.noreply.github.com>"
+# in this repo, and whatever the user configured in another clone.
+#
+# Existing commits are not rewritten. This only affects
+# commits made after the hook is installed.
+
+NAME=$(git config user.name)
+EMAIL=$(git config user.email)
+
+if [ -z "$NAME" ] || [ -z "$EMAIL" ]; then
+	exit 0
+fi
+
+git interpret-trailers --in-place \
+	--trailer "Signed-off-by: $NAME <$EMAIL>" \
+	--if-exists doNothing "$1"
