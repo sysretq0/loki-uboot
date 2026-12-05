@@ -36,11 +36,19 @@ Loki decides, and only Loki.
 
 `loki_entry()` in `loki/entry.c`:
 1. Read the configured key combination, from hardware, not from LK.
-   Advan X1: Vol Down, keypad matrix, active-low, `KPD_MEM1..5`.
-2. If the key is not held, return 0. Stock LK continues in the same
-   instance. Android boots. No delay, no menu, no loss of boot.
-3. If the key is held, enter the menu. The menu is the v1 work.
-   Until the menu exists, the entry returns 0 anyway. See below.
+   Advan X1: Vol Down only, by default. The combination is a
+   bitmask, in `loki/config.c` and in `board.h`. It can be
+   Vol Down, Vol Down + Vol Up, Vol Down + Power, or any other
+   combination of Vol Up, Vol Down, and Power. Every key in the
+   mask must be held.
+2. Vol Down is a matrix key, `KPD_MEM1` bit 0, active-low.
+   Vol Up and Power are PMIC keys on Advan, and are not
+   implemented yet. A combination containing them never
+   triggers, by design, until the pwrap read and the polarity
+   are verified on hardware. See `loki/keypad.c`.
+3. The decision is logged on UART0. No key: "loki: stealth".
+   Key held: "loki: key held, intercept". That is how the
+   intercept is tested, before the menu exists.
 
 First test, safe by construction:
 - Pack Loki, hook stock LK, boot with no key held.

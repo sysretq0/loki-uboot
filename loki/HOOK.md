@@ -30,10 +30,14 @@ The hook does not decide. Loki decides. The hook only loads Loki.
 2. Flash, boot, no key held. Expected: Android boots, exactly as
    without Loki. If it does not, the hook or the loader is wrong.
    Do not proceed until this passes.
-3. Boot, Vol Down held. Expected for now: still Android, because
-   the menu is not wired yet. The entry reads the key, then returns 0.
+3. Boot, Vol Down held. Expected for now: still Android,
+   but the entry now sees Vol Down held. Log it on UART if possible.
+   It logs "loki: key held, intercept", then
+   "loki: menu not wired, returning to stock LK".
 4. Wire the keypad reader, repeat step 3. Expected: still Android,
    but the entry now sees Vol Down held. Log it on UART if possible.
+   The keypad reader is now wired. It reads KPD_MEM1 bit 0,
+   twice, and both reads must agree.
 5. Wire the menu, set `LOKI_MENU_WIRED=1`. Boot, Vol Down held.
    Expected: menu on screen and on UART. Boot System returns 0,
    Android boots. Power Off powers off.
