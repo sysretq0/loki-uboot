@@ -68,4 +68,16 @@ int loki_fw_load_spm(const char *slot);
  */
 const char *loki_fw_spm_version(void);
 
+/*
+ * loki_fw_load_dpm - load the DPM firmware.
+ *
+ * Loads dpmpm and dpmdm from the slotted `dpm` partition (slot is
+ * "_a" or "_b", 32 KiB max each), powers up the SRAM, copies
+ * dpmpm to 0x10900000 and dpmdm to 0x10920000, clears
+ * 0x10946004/+8, and starts the DPM by setting bit 0 of
+ * 0x10940000. Direct register pokes, no SMCs. Returns 0 or a
+ * negative errno. Fails loudly.
+ */
+int loki_fw_load_dpm(const char *slot);
+
 #endif /* __MT6789_FIRMWARE_H */

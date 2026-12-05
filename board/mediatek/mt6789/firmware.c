@@ -570,3 +570,123 @@ int loki_fw_load_spm(const char *slot)
 	log_info("LOKI FW: SPM loaded (%d bytes)\n", size);
 	return 0;
 }
+
+/*
+ * DPM (device power management MCU), stock LK loader 0x50F15C68.
+ * Direct register pokes, not an ATF handoff. No SMCs.
+ */
+#define DPM_SRAM_PWR_BASE	0x100063BCUL	/* SRAM power control */
+#define DPM_PM_SRAM_BASE	0x10900000UL	/* dpmpm SRAM */
+#define DPM_DM_SRAM_BASE	0x10920000UL	/* dpmdm SRAM */
+#define DPM_CTRL_BASE		0x10940000UL	/* control, bit 0 starts */
+#define DPM_CLR_BASE		0x10946004UL	/* cleared regs (+0, +4) */
+#define DPM_MAX_IMAGE		0x8000UL	/* 32 KiB max per image */
+#define DPM_STAGING_SIZE	0x10000UL	/* 64 KiB staging buffer */
+
+/*
+ * dpm_sram_power_up - wake the DPM SRAM. LK 0x50F41FCC
+ * (wake_dpm_sram_up): set bit 0x10 in 0x100063BC, wait for bit 4,
+ * set bit 1, clear bit 0. LK spins forever on bit 4; U-Boot
+ * times out instead, so a dead SRAM fails loudly rather than
+ * hanging the boot.
+ */
+static int dpm_sram_power_up(void)
+{
+	u32 val;
+	int i;
+
+	val = readl(DPM_SRAM_PWR_BASE);
+	writel(val | 0x10, DPM_SRAM_PWR_BASE);
+	for (i = 0; i < 100000; i++) {
+		if (readl(DPM_SRAM_PWR_BASE) & 0x10)
+			break;
+	}
+	if (!(readl(DPM_SRAM_PWR_BASE) & 0x10)) {
+		log_err("LOKI FW: DPM SRAM power-up timed out\n");
+		return -ETIMEDOUT;
+	}
+	val = readl(DPM_SRAM_PWR_BASE);
+	writel(val | 0x2, DPM_SRAM_PWR_BASE);
+	val = readl(DPM_SRAM_PWR_BASE);
+	writel(val & ~0x1U, DPM_SRAM_PWR_BASE);
+	return 0;
+}
+
+int loki_fw_load_dpm(const char *slot)
+{
+	char part[16];
+	u8 *staging;
+	int pm_size, dm_size;
+	u32 ctrl;
+	int ret;
+
+	fw_part_name(part, sizeof(part), "dpm", slot);
+
+	/*
+	 * LK reserves a 64 KiB DPM DRAM mblock and stages the images
+	 * there (dpmpm at +0, dpmdm at +0x8000), then copies them to
+	 * SRAM. The DRAM copy is redundant after the SRAM copy: the
+	 * firmware runs from SRAM and does not read its DRAM staging
+	 * area at runtime. U-Boot stages in a heap buffer instead, so
+	 * no DRAM reservation is needed. The reservation base is
+	 * allocator-chosen in LK and unknowable here.
+	 */
+	staging = malloc(DPM_STAGING_SIZE);
+	if (!staging)
+		return -ENOMEM;
+
+	/* Power up the SRAM first, as LK does. */
+	ret = dpm_sram_power_up();
+	if (ret)
+		goto out_free;
+
+	pm_size = loki_fw_load(part, "dpmpm", staging, DPM_MAX_IMAGE);
+	if (pm_size < 0) {
+		ret = pm_size;
+		goto out_free;
+	}
+	dm_size = loki_fw_load(part, "dpmdm", staging + DPM_MAX_IMAGE,
+			       DPM_MAX_IMAGE);
+	if (dm_size < 0) {
+		ret = dm_size;
+		goto out_free;
+	}
+
+	/*
+	 * Size bit in the control register, from the dpmpm size.
+	 * LK 0x50F15d9c onwards: if dpmpm is over 16 KiB, no bit;
+	 * if over 8 KiB, set bit 0x10000000; else set bit
+	 * 0x20000000. This image's dpmpm is 15788 bytes, so bit
+	 * 0x10000000. The helper already rejects images over 32 KiB.
+	 */
+	if (pm_size <= 0x4000) {
+		ctrl = readl(DPM_CTRL_BASE);
+		if (pm_size > 0x2000)
+			ctrl |= 0x10000000;
+		else
+			ctrl |= 0x20000000;
+		writel(ctrl, DPM_CTRL_BASE);
+	}
+
+	/* Copy dpmpm to 0x10900000 and dpmdm to 0x10920000. */
+	memcpy((void *)DPM_PM_SRAM_BASE, staging, pm_size);
+	memcpy((void *)DPM_DM_SRAM_BASE, staging + DPM_MAX_IMAGE,
+	       dm_size);
+
+	/* Clear 0x10946004 and 0x10946008. */
+	writel(0, DPM_CLR_BASE);
+	writel(0, DPM_CLR_BASE + 4);
+
+	/* Start by setting bit 0 of 0x10940000. */
+	__asm__ volatile("dsb sy" : : : "memory");
+	ctrl = readl(DPM_CTRL_BASE);
+	writel(ctrl | 0x1, DPM_CTRL_BASE);
+
+	log_info("LOKI FW: DPM loaded (dpmpm %d bytes, dpmdm %d bytes)\n",
+		 pm_size, dm_size);
+	ret = 0;
+
+out_free:
+	free(staging);
+	return ret;
+}
