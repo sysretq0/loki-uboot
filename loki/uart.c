@@ -22,7 +22,10 @@
 
 static volatile uint8_t *uart_reg(unsigned int ofs)
 {
-	return (volatile uint8_t *)((uintptr_t)LOKI_BOARD_UART0_BASE + ofs);
+	/* LK VA, not phys. See board.h: phys + LOKI_LK_VIRT_OFFSET.
+	 * Without it, this faults with FAR 0x11002014, EC 0x25. */
+	return (volatile uint8_t *)((uintptr_t)LOKI_BOARD_UART0_BASE +
+				     (uintptr_t)LOKI_LK_VIRT_OFFSET + ofs);
 }
 
 void loki_uart_puts(const char *s)

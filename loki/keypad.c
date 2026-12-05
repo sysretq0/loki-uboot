@@ -41,7 +41,9 @@
 
 static volatile uint16_t *kpd_reg(unsigned int bit)
 {
+	/* LK VA, not phys. See board.h. Same fault as UART. */
 	uintptr_t addr = (uintptr_t)LOKI_BOARD_KEYPAD_BASE +
+			 (uintptr_t)LOKI_LK_VIRT_OFFSET +
 			 LOKI_BOARD_KPD_MEM1_OFS +
 			 (bit / 16) * 4;
 	return (volatile uint16_t *)addr;

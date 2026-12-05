@@ -39,7 +39,6 @@
 #define LOKI_OVL0_L0_ADDR_OFFSET	0xF40U
 #define LOKI_SIP_KERNEL_BOOT_FID64	0xC2000115ULL
 
-#define LOKI_LK_VIRT_OFFSET		0xFFFF000000000000ULL
 
 int loki_stub_main(void);
 int loki_stub_load_loki(uint8_t *dst, uint32_t max_sz,

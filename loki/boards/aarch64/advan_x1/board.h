@@ -24,6 +24,15 @@
 #ifndef __LOKI_BOARD_ADVAN_X1_H
 #define __LOKI_BOARD_ADVAN_X1_H
 
+/* LK runs with MMU on. Hardware registers are at physical
+ * address + 0xFFFF000000000000. Accessing the physical
+ * address as a VA faults: expdb showed PC in loki_uart_puts,
+ * FAR 0x11002014, EC 0x25 data abort, because loki/uart.c
+ * used UART0 phys 0x11002000 with no VA offset. Every
+ * hardware access in the stub must add this offset.
+ * The same bug was in loki/keypad.c. Fixed in both. */
+#define LOKI_LK_VIRT_OFFSET		0xFFFF000000000000ULL
+
 #define LOKI_BOARD_KEYPAD_BASE		0x10010000UL
 #define LOKI_BOARD_UART0_BASE		0x11002000UL
 #define LOKI_BOARD_PWRAP_BASE		0x10026000UL
