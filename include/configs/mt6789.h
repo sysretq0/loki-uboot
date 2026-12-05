@@ -43,15 +43,18 @@
  *
  * Slot, in the menu: the menu shows the active slot, from the
  * misc BCB, before the menu appears. menucmd runs
- * `bcb ab_select android_slot scsi 2:misc --no-dec` first, which
+ * `bcb ab_select android_slot scsi 2:2 --no-dec` first, which
  * prints "ANDROID: Booting slot: b" and sets android_slot.
- * misc is found by name on UFS, scsi 2. The old `2:2` used
- * partition number 2, which is not misc, so ab_select and
- * ab_switch read the wrong partition and failed. --no-dec
- * means it does not decrement tries. "Switch Slot", above
- * Reboot, toggles _a <-> _b, like original Loki's
+ * `2:2` is device 2, partition 2. That finds a partition
+ * but the BCB header parse fails, so partition 2 is not
+ * misc. `2:misc` was tried and does not find the partition
+ * at all, so the name lookup is not the answer either.
+ * The real misc partition number is not known yet; it has
+ * to be read from the GPT on the phone. --no-dec means it
+ * does not decrement tries. "Switch Slot", above Reboot,
+ * toggles _a <-> _b, like original Loki's
  * ACTION_SWITCH_SLOT:
- * `bcb ab_switch android_slot scsi 2:misc`, which writes the
+ * `bcb ab_switch android_slot scsi 2:2`, which writes the
  * new slot into the BCB, then shows the menu again. It does
  * not boot, it only changes the slot. The stub, in
  * loki/stub/storage.c, reads the same BCB itself, with
@@ -73,7 +76,7 @@
 	"kernel_comp_size=0x02000000\0" \
 	"fit_addr_r=0x68000000\0" \
 	"ramdisk_addr_r=0x6b000000\0" \
-	"menucmd=bcb ab_select android_slot scsi 2:misc --no-dec; bootmenu -1\0" \
+	"menucmd=bcb ab_select android_slot scsi 2:2 --no-dec; bootmenu -1\0" \
 	"bootmenu_0=Boot Android=" \
 		"bootmeth order android; " \
 		"bootflow scan -lb; pause; run menucmd\0" \
@@ -95,7 +98,7 @@
 		"setenv stderr serial,vidconsole,usbacm; " \
 		"echo USB CDC-ACM console active (run menucmd to return)\0" \
 	"bootmenu_6=Switch Slot=" \
-		"bcb ab_switch android_slot scsi 2:misc; pause; run menucmd\0" \
+		"bcb ab_switch android_slot scsi 2:2; pause; run menucmd\0" \
 	"bootmenu_7=Reboot=reset\0" \
 	"bootmenu_8=Power Off=poweroff\0" \
 	"bootmenu_delay=-1\0"
