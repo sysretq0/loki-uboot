@@ -14,6 +14,16 @@ stub. The loader stub loads the `loki` subpartition from the same
 
 The hook does not decide. Loki decides. The hook only loads Loki.
 
+## What the entry returns
+
+- `LOKI_RETURN_TO_LK` (0): return to stock LK. Android boots.
+- `LOKI_ENTER_UBOOT` (1): enter U-Boot. Do not return to LK.
+  U-Boot starts, and its own boot menu is the menu.
+  There is no separate Loki menu. Do not add a Loki TUI.
+  U-Boot menu, in `include/configs/mt6789.h`: `bootmenu -1`,
+  Boot Mainline Linux, Boot UEFI, USB Fastboot, USB Serial
+  Console, Reboot, Power Off.
+
 ## Alternative, earlier hook
 
 - `HOOK_BL2_EXT_STAGING`, `app_load_bl33` at `0xFFFF000062F04EE8`
@@ -26,23 +36,17 @@ The hook does not decide. Loki decides. The hook only loads Loki.
 
 ## Test, in order, without losing boot
 
-1. Pack Loki with `LOKI_MENU_WIRED=0`. Entry always returns 0.
+1. Pack Loki. Entry returns 0 when no key is held.
 2. Flash, boot, no key held. Expected: Android boots, exactly as
    without Loki. If it does not, the hook or the loader is wrong.
    Do not proceed until this passes.
-3. Boot, Vol Down held. Expected for now: still Android,
-   but the entry now sees Vol Down held. Log it on UART if possible.
-   It logs "loki: key held, intercept", then
-   "loki: menu not wired, returning to stock LK".
-4. Wire the keypad reader, repeat step 3. Expected: still Android,
-   but the entry now sees Vol Down held. Log it on UART if possible.
-   The keypad reader is now wired. It reads KPD_MEM1 bit 0,
-   twice, and both reads must agree.
-5. Wire the menu, set `LOKI_MENU_WIRED=1`. Boot, Vol Down held.
-   Expected: menu on screen and on UART. Boot System returns 0,
-   Android boots. Power Off powers off.
-6. Only then, chainload. Menu, Boot U-Boot payload. Expected: payload
-   boots, or the menu returns with an error, never a hang.
+3. Boot, Vol Down held. Expected: U-Boot starts, and its boot
+   menu appears on UART and on screen. It logs
+   "loki: key held, intercept, entering U-Boot".
+   Boot Mainline Linux in that menu boots the system.
+4. Boot, Vol Down held, choose Power Off in the U-Boot menu.
+   Expected: phone powers off.
+5. Only then, trust the hook in daily use.
 
 At every step, a failure must fall back to stealth boot to Android.
 Never stop, never brick on a bad config, a bad key read, or a missing

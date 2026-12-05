@@ -5,9 +5,11 @@
  * Entry contract, from the plan:
  *   - Called at HOOK_TARGET_INIT_CALL, after platform_init(),
  *     before apps_init(). Display, backlight, PMIC up, UFS online.
- *   - Return 0: stock LK continues in the same instance. Android boots.
- *   - Return non-zero, or enter the menu: only when the configured
- *     key combination is held, and only in menu mode or stealth+key.
+ *   - Return LOKI_RETURN_TO_LK (0): stock LK continues in the
+ *     same instance. Android boots.
+ *   - Return LOKI_ENTER_UBOOT (1): enter U-Boot. Do not return
+ *     to stock LK. U-Boot starts, and its own boot menu is the
+ *     menu. There is no separate Loki menu.
  *   - Never call stock LK functions by address. No LK symbols here.
  *   - Never hang, never stop boot on a parse failure. Fail to stealth.
  *
@@ -18,23 +20,17 @@
  *   - Key is read from hardware, by loki_key_held(). No LK
  *     detect_key call. Every key in the combination must be held.
  *   - Decision is logged on UART0, so the intercept can be
- *     tested without a menu: "loki: key held" means the hook
- *     saw the combination. "loki: stealth" means it did not.
- *   - Menu is not wired yet. LOKI_MENU_WIRED is 0. A held key
- *     logs, then returns 0. Android boots. That is the test
- *     that proves the intercept without losing boot.
- *   - When the menu is wired, LOKI_MENU_WIRED becomes 1, and
- *     a held key enters the menu instead of returning.
+ *     tested: "loki: key held" means the hook saw the
+ *     combination. "loki: stealth" means it did not.
+ *   - Stealth, no key: return 0. Android boots, U-Boot never runs.
+ *   - Stealth + key, or mode menu: return 1. Enter U-Boot.
+ *     U-Boot shows its bootmenu, on UART and on screen.
+ *     Boot Mainline Linux in that menu boots the system.
  */
 #include "entry.h"
 #include "config.h"
 #include "keypad.h"
 #include "uart.h"
-
-/* 0 until the menu is wired. Do not set this to 1 early. */
-#ifndef LOKI_MENU_WIRED
-#define LOKI_MENU_WIRED 0
-#endif
 
 int loki_entry(void)
 {
@@ -49,28 +45,16 @@ int loki_entry(void)
 	key_held = loki_key_held(cfg.key_combination);
 
 	if (cfg.mode == LOKI_MODE_MENU) {
-		loki_uart_puts("loki: menu mode\n");
-#if LOKI_MENU_WIRED
-		return loki_menu_run();
-#else
-		/* Menu mode, menu not wired yet: return, do not hang. */
-		loki_uart_puts("loki: menu not wired, returning to stock LK\n");
-		return 0;
-#endif
+		loki_uart_puts("loki: menu mode, entering U-Boot\n");
+		return LOKI_ENTER_UBOOT;
 	}
 
 	/* Stealth: no key, no menu. Return to stock LK. */
 	if (!key_held) {
 		loki_uart_puts("loki: stealth, key not held\n");
-		return 0;
+		return LOKI_RETURN_TO_LK;
 	}
 
-	loki_uart_puts("loki: key held, intercept\n");
-#if LOKI_MENU_WIRED
-	return loki_menu_run();
-#else
-	/* Stealth + key, menu not wired yet: return, do not hang. */
-	loki_uart_puts("loki: menu not wired, returning to stock LK\n");
-	return 0;
-#endif
+	loki_uart_puts("loki: key held, intercept, entering U-Boot\n");
+	return LOKI_ENTER_UBOOT;
 }

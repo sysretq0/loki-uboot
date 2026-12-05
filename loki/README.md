@@ -18,6 +18,12 @@ No JSON board file with stock LK symbols.
 
 Menu and chainload only. No firmware in v1.
 
+The menu is U-Boot itself. There is no separate Loki TUI.
+When Loki intercepts, it enters U-Boot, and U-Boot shows
+its own boot menu, `bootmenu -1`, with Boot Mainline Linux,
+Boot UEFI, USB Fastboot, USB Serial Console, Reboot, Power Off.
+See `include/configs/mt6789.h`.
+
 - No `loki_sec` (EL3).
 - No `loki_hyp` (EL2).
 - No `loki_init` (EL1).
@@ -47,19 +53,21 @@ Loki decides, and only Loki.
    triggers, by design, until the pwrap read and the polarity
    are verified on hardware. See `loki/keypad.c`.
 3. The decision is logged on UART0. No key: "loki: stealth".
-   Key held: "loki: key held, intercept". That is how the
-   intercept is tested, before the menu exists.
+   Key held: "loki: key held, intercept".
+4. No key: return 0. Stock LK continues, Android boots.
+   U-Boot never runs. Key held: return 1. Enter U-Boot.
+   U-Boot shows its boot menu. That is the menu.
 
 First test, safe by construction:
 - Pack Loki, hook stock LK, boot with no key held.
 - Expected: Android boots, exactly as without Loki.
 - If that fails, the hook or the entry is wrong, not Android.
-- Then boot with Vol Down held. Expected for now: still Android,
-  because the menu is not wired yet. The entry logs the key, then
-  returns 0. No brick, no hang.
+- Then boot with Vol Down held. Expected: U-Boot starts,
+  and its boot menu appears on UART and on screen.
+  Boot Mainline Linux in that menu boots the system.
 
 That is the test that proves the intercept without losing boot.
-Only after that test passes do we wire the menu into the entry.
+Only after that test passes do we trust the hook in daily use.
 
 ## Modes — only two
 

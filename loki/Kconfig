@@ -35,6 +35,9 @@ config LOKI_PAYLOAD_NAME
 	string "Loki chainload payload name"
 	default "u-boot"
 	help
-	  Name of the payload subpartition to chainload from the menu.
+	  Name of the Loki subpartition in the lk.img container.
+	  That subpartition is U-Boot itself. The menu is U-Boot,
+	  so there is no separate payload to chainload from a
+	  Loki menu. U-Boot's own bootmenu chooses what to boot.
 
 endmenu
