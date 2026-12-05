@@ -1,0 +1,106 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Loki-U-Boot build, ported from loki-bootloader (Makefile) and
+# advan-x1-uboot/scripts/build.sh.
+#
+# loki-bootloader build, in brief:
+#   make defconfig   -> tools/board.py generates board facts
+#   make loki/sec/hyp -> each payload Makefile, CROSS_COMPILE
+#     aarch64-linux-gnu-gcc, -ffreestanding -fno-pie -Os, -> .bin
+#   make pack        -> tools/pack.py --stock lk.img --out lk_loki.img
+#     --loki-bin loki.bin --sec-bin el3_ext.bin --hyp-bin loki_hyp.bin
+#     [--payload u-boot.bin], mkimg container, Loki 64-byte header,
+#     hook patch at HOOK_TARGET_INIT_CALL, verify with --verify
+#   make test        -> pytest tests/
+#
+# Loki-U-Boot v1, ported:
+#   - No sec/hyp/runtime, no firmware. No separate loki/sec/hyp builds.
+#   - No patch series. Board support is direct in this tree.
+#   - One build: U-Boot itself, which IS the loki subpartition.
+#   - Pack: scripts/loki-tools/pack.py, --uboot build/u-boot.bin.
+#     Hook patching is not implemented yet, see pack.py.
+#
+# Usage:
+#   ./scripts/build.sh              # defconfig + build u-boot.bin
+#   ./scripts/build.sh pack         # build + pack into lk_loki.img
+#                                   # needs STOCK=<path/to/lk.img>
+#   ./scripts/build.sh verify       # pack + verify the packed container
+#   BOARD=advan_x1 JOBS=4 CROSS_COMPILE=aarch64-linux-gnu- ./scripts/build.sh
+#
+# Toolchain, setup by scripts/setup-toolchain.sh:
+#   CROSS_COMPILE defaults to aarch64-linux-gnu-, from the ARM GNU
+#   toolchain in ~/workspace/toolchains/, or from apt.
+#   Host tools needed: bison, flex, bc, dtc, python3, make, gcc.
+#   See scripts/setup-toolchain.sh. It is run once, not by this script.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+BOARD="${BOARD:-advan_x1}"
+OUT="${OUT:-$REPO/build}"
+JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
+MODE="${1:-build}"
+MAX_UBOOT_BYTES=1966080
+
+# Toolchain: prefer the workspace ARM GNU toolchain, then PATH.
+if [ -z "${CROSS_COMPILE:-}" ]; then
+    for d in "$HOME"/workspace/toolchains/*/bin/aarch64-none-linux-gnu- \
+             "$HOME"/workspace/toolchains/*/bin/aarch64-linux-gnu-; do
+        if [ -x "${d}gcc" ]; then
+            CROSS_COMPILE="$d"
+            break
+        fi
+    done
+    CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}"
+fi
+export CROSS_COMPILE
+
+echo "== Loki-U-Boot build (board $BOARD, CROSS_COMPILE=$CROSS_COMPILE) =="
+command -v "${CROSS_COMPILE}gcc" >/dev/null || {
+    echo "FATAL: ${CROSS_COMPILE}gcc not found. Run scripts/setup-toolchain.sh first." >&2
+    exit 1
+}
+for tool in bison flex bc dtc python3; do
+    command -v "$tool" >/dev/null || {
+        echo "FATAL: host tool $tool not found. Run scripts/setup-toolchain.sh first." >&2
+        exit 1
+    }
+done
+
+mkdir -p "$OUT"
+echo "== Configuring mt6789_advan_x1_defconfig =="
+make -C "$REPO" O="$OUT" mt6789_advan_x1_defconfig
+
+echo "== Building u-boot.bin (-j$JOBS) =="
+make -C "$REPO" O="$OUT" -j"$JOBS"
+
+UBOOT_BIN="$OUT/u-boot.bin"
+SIZE=$(wc -c < "$UBOOT_BIN")
+echo "== Built $UBOOT_BIN ($SIZE bytes) =="
+if [ "$SIZE" -gt "$MAX_UBOOT_BYTES" ]; then
+    echo "FATAL: u-boot.bin ($SIZE bytes) exceeds Loki subpartition cap ($MAX_UBOOT_BYTES bytes)!" >&2
+    exit 1
+fi
+(cd "$OUT" && sha256sum u-boot.bin u-boot.dtb > sha256sums.txt && cat sha256sums.txt)
+echo "== Build OK (fits Loki 0x210000 subpartition) =="
+
+if [ "$MODE" = "build" ]; then
+    exit 0
+fi
+
+# pack / verify need a stock lk.img, supplied by the user.
+STOCK="${STOCK:-}"
+[ -n "$STOCK" ] || {
+    echo "FATAL: pack/verify needs STOCK=<path/to/lk.img>" >&2
+    exit 2
+}
+PACKED="$OUT/lk_loki.img"
+echo "== Packing $PACKED =="
+python3 "$REPO/scripts/loki-tools/pack.py" --board "$BOARD" \
+    --stock "$STOCK" --out "$PACKED" --uboot "$UBOOT_BIN"
+
+if [ "$MODE" = "verify" ]; then
+    echo "== Verifying $PACKED =="
+    python3 "$REPO/scripts/loki-tools/pack.py" --board "$BOARD" --verify "$PACKED"
+fi
+echo "== Pack OK: $PACKED =="
