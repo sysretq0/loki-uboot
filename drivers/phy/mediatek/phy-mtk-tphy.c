@@ -410,8 +410,20 @@ static void u2_phy_instance_power_off(struct mtk_tphy *tphy,
 		     PA6_RG_U2_OTG_VBUSCMP_EN);
 
 	clrsetbits_le32(u2_banks->com + U3P_U2PHYDTM1,
-			P2C_RG_VBUSVALID | P2C_RG_BVALID | P2C_RG_AVALID,
+			P2C_RG_VBUSVALID | P2C_RG_AVALID,
 			P2C_RG_SESSEND);
+
+	if (tphy->pdata->force_otg_vbus) {
+		/* Undo what power_on() forced: clear the RG_BVALID
+		 * bit it set, and all FORCE bits, so the PHY does
+		 * not still report forced VBUS after power-off.
+		 * Other SoCs keep the upstream power-off behaviour.
+		 */
+		clrbits_le32(u2_banks->com + U3P_U2PHYDTM1,
+			     P2C_RG_BVALID | P2C_FORCE_VBUSVALID |
+			     P2C_FORCE_SESSEND | P2C_FORCE_BVALID |
+			     P2C_FORCE_AVALID | P2C_FORCE_IDPULLUP);
+	}
 
 	dev_dbg(tphy->dev, "%s(%d)\n", __func__, instance->index);
 }
