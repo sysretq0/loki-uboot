@@ -7,8 +7,13 @@
  *   sec on            - enable tracing now and persist enabled=1
  *   sec off           - disable tracing now and persist enabled=0
  *   sec toggle        - flip the persistent config, apply immediately
- *   sec ring [n]      - dump the last n records from the continuous ring
- *                       (default 16), then the early ring summary
+ *   sec ring [n] [all|secure|normal]
+ *                       - dump the early ring (all records, firmware
+ *                         loading SMCs) then the last n records from
+ *                         the continuous ring (default 16). The filter
+ *                         selects which world to show: all (default),
+ *                         secure only (NS flag clear), normal only
+ *                         (NS flag set).
  *
  * The hook is installed by bl2_ext at BL31 load time. This command
  * only talks to it via SMCs. If the hook is not present, all
@@ -111,49 +116,134 @@ static void sec_print_rec(u64 seq, const u64 *rec)
 	       (unsigned long long)rec[6]);
 }
 
-static int do_sec_ring(int n)
+/* Ring dump filters. */
+#define SEC_RING_ALL		0
+#define SEC_RING_SECURE		1	/* NS flag clear */
+#define SEC_RING_NORMAL		2	/* NS flag set */
+
+/* Return 1 if the record's NS flag matches the filter. */
+static int sec_rec_matches(const u64 *rec, int filter)
+{
+	u32 flags;
+
+	if (filter == SEC_RING_ALL)
+		return 1;
+	flags = (u32)((rec[1] >> 48) & 0xFFFFU);
+	if (filter == SEC_RING_NORMAL)
+		return (flags & (1U << 2)) != 0;
+	return (flags & (1U << 2)) == 0;	/* secure */
+}
+
+/* Dump one ring. base_off is the ring header offset, capacity the
+ * record capacity. If n < 0, dump all matching records in order;
+ * else dump the last n matching records in order. The early ring
+ * is dumped with n < 0 (it is frozen and small); the continuous
+ * ring with n >= 0 (it is large and circular). Returns 0 on
+ * success, CMD_RET_FAILURE on error. */
+static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
+			 int n, int filter)
 {
 	u64 hdr[8];
 	u64 rec[8];
-	u64 cseq;
-	int i, ret;
+	u64 write_seq, start, seq;
+	int ret;
+
+	ret = sec_read_rec(base_off, hdr);
+	if (ret) {
+		printf("sec: read %s header failed: %d\n", name, ret);
+		return CMD_RET_FAILURE;
+	}
+	if ((u32)hdr[0] != 0x4C434D53U) {
+		printf("sec: %s ring not initialised (magic 0x%08x)\n",
+		       name, (u32)hdr[0]);
+		return CMD_RET_FAILURE;
+	}
+	write_seq = hdr[4];	/* write_seq */
+	if (write_seq == 0) {
+		printf("sec: %s ring empty\n", name);
+		return CMD_RET_SUCCESS;
+	}
+	if (write_seq > capacity)
+		start = write_seq - capacity;
+	else
+		start = 0;
+
+	if (n < 0) {
+		/* Dump all matching records, in order. */
+		printf("sec: %s ring (%llu records):\n",
+		       name, (unsigned long long)write_seq);
+		printf("seq      cntpct       fid      NS  cpu  a1                 r0\n");
+		for (seq = start; seq < write_seq; seq++) {
+			u64 slot = seq % capacity;
+			u64 off = base_off + 64U + slot * 64U;
+			ret = sec_read_rec(off, rec);
+			if (ret) {
+				printf("sec: read %s record %llu failed: %d\n",
+				       name, (unsigned long long)seq, ret);
+				return CMD_RET_FAILURE;
+			}
+			if (sec_rec_matches(rec, filter))
+				sec_print_rec(seq, rec);
+		}
+		return CMD_RET_SUCCESS;
+	}
+
+	/* Dump the last n matching records, in order. Collect their
+	 * seqs newest-first, then print oldest-first. */
+	{
+		u64 seqs[256];
+		int count = 0;
+		int i;
+
+		for (seq = write_seq; seq > start && count < n; seq--) {
+			u64 slot = (seq - 1) % capacity;
+			u64 off = base_off + 64U + slot * 64U;
+			ret = sec_read_rec(off, rec);
+			if (ret) {
+				printf("sec: read %s record %llu failed: %d\n",
+				       name, (unsigned long long)(seq - 1), ret);
+				return CMD_RET_FAILURE;
+			}
+			if (sec_rec_matches(rec, filter))
+				seqs[count++] = seq - 1;
+		}
+		if (count == 0) {
+			printf("sec: %s ring: no matching records\n", name);
+			return CMD_RET_SUCCESS;
+		}
+		printf("sec: %s ring (last %d of %llu records):\n",
+		       name, count, (unsigned long long)write_seq);
+		printf("seq      cntpct       fid      NS  cpu  a1                 r0\n");
+		for (i = count - 1; i >= 0; i--) {
+			u64 slot = seqs[i] % capacity;
+			u64 off = base_off + 64U + slot * 64U;
+			ret = sec_read_rec(off, rec);
+			if (ret) {
+				printf("sec: read %s record %llu failed: %d\n",
+				       name, (unsigned long long)seqs[i], ret);
+				return CMD_RET_FAILURE;
+			}
+			sec_print_rec(seqs[i], rec);
+		}
+	}
+	return CMD_RET_SUCCESS;
+}
+
+static int do_sec_ring(int n, int filter)
+{
+	int ret;
 
 	if (!loki_sec_is_present()) {
 		printf("sec: hook not present\n");
 		return CMD_RET_FAILURE;
 	}
-	/* Continuous ring header is at ring base + 64 KiB. */
-	ret = sec_read_rec(LOKI_SEC_CONT_OFF, hdr);
-	if (ret) {
-		printf("sec: read continuous header failed: %d\n", ret);
-		return CMD_RET_FAILURE;
-	}
-	if ((u32)hdr[0] != 0x4C434D53U) {
-		printf("sec: continuous ring not initialised (magic 0x%08x)\n",
-		       (u32)hdr[0]);
-		return CMD_RET_FAILURE;
-	}
-	cseq = hdr[4];	/* write_seq */
-	if (cseq == 0) {
-		printf("sec: continuous ring empty\n");
-		return CMD_RET_SUCCESS;
-	}
-	if (n > (int)cseq)
-		n = (int)cseq;
-	printf("seq      cntpct       fid      NS  cpu  a1                 r0\n");
-	for (i = n - 1; i >= 0; i--) {
-		u64 seq = cseq - 1 - (u64)i;
-		u64 slot = seq % (u64)LOKI_SEC_CONT_CAPACITY;
-		u64 off = LOKI_SEC_CONT_OFF + 64U + slot * 64U;
-		ret = sec_read_rec(off, rec);
-		if (ret) {
-			printf("sec: read record %llu failed: %d\n",
-			       (unsigned long long)seq, ret);
-			return CMD_RET_FAILURE;
-		}
-		sec_print_rec(seq, rec);
-	}
-	return CMD_RET_SUCCESS;
+	/* Early ring first: all records, it holds the firmware
+	 * loading SMCs. Then the continuous ring: last n. */
+	ret = sec_dump_ring(0, LOKI_SEC_EARLY_CAPACITY, "early", -1, filter);
+	if (ret)
+		return ret;
+	return sec_dump_ring(LOKI_SEC_CONT_OFF, LOKI_SEC_CONT_CAPACITY,
+			     "continuous", n, filter);
 }
 
 static int do_sec(struct cmd_tbl *cmdtp, int flag, int argc,
@@ -180,23 +270,40 @@ static int do_sec(struct cmd_tbl *cmdtp, int flag, int argc,
 
 	if (!strcmp(argv[1], "ring")) {
 		int n = 16;
-		if (argc >= 3)
-			n = simple_strtol(argv[2], NULL, 0);
+		int filter = SEC_RING_ALL;
+		int i;
+
+		for (i = 2; i < argc; i++) {
+			if (!strcmp(argv[i], "secure"))
+				filter = SEC_RING_SECURE;
+			else if (!strcmp(argv[i], "normal"))
+				filter = SEC_RING_NORMAL;
+			else if (!strcmp(argv[i], "all"))
+				filter = SEC_RING_ALL;
+			else {
+				char *end;
+				n = simple_strtol(argv[i], &end, 0);
+				if (end == argv[i])
+					return CMD_RET_USAGE;
+			}
+		}
 		if (n <= 0)
 			n = 16;
 		if (n > 256)
 			n = 256;
-		return do_sec_ring(n);
+		return do_sec_ring(n, filter);
 	}
 
 	return CMD_RET_USAGE;
 }
 
-U_BOOT_CMD(sec, 3, 1, do_sec,
+U_BOOT_CMD(sec, 4, 1, do_sec,
 	"Loki sec (EL3) SMC tracer control",
 	"status - show hook, tracing state, persistent config\n"
 	"sec on - enable tracing now and persist enabled=1\n"
 	"sec off - disable tracing now and persist enabled=0\n"
 	"sec toggle - flip the persistent config, apply immediately\n"
-	"sec ring [n] - dump the last n continuous-ring records (default 16)"
+	"sec ring [n] [all|secure|normal] - dump early ring (all) then\n"
+	"    last n continuous-ring records (default 16), filtered by\n"
+	"    world: all (default), secure only, normal only"
 );

@@ -252,6 +252,11 @@ Implemented, on branch `loki`, commits dd35935be96 through 6d484a32fe5:
 - `configs/mt6789_advan_x1_defconfig` — CONFIG_OF_BOARD_SETUP=y
   (so ft_board_setup is called) and CONFIG_CMD_SEC=y.
 - `cmd/sec.c` — the sec command (status, on, off, toggle, ring).
+  `sec ring [n] [all|secure|normal]` dumps the early ring (all
+  records, the firmware loading SMCs) first, then the last n
+  records from the continuous ring (default 16), filtered by
+  world using the NS flag: all (default), secure only, normal
+  only. `sec ring 16` is what the menu runs.
 - `include/configs/mt6789.h` — the Loki Firmware menu entry runs
   `sec toggle; sec status; sec ring 16`.
 - `scripts/loki-tools/pack.py` — --sec-cave injects the bl2_ext
