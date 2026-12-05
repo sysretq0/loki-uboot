@@ -27,6 +27,7 @@
 #include <part.h>
 #include <version.h>
 #include "bootmeth_android.h"
+#include "../board/mediatek/mt6789/firmware.h"
 
 #define BCB_FIELD_COMMAND_SZ 32
 #define BCB_PART_NAME "misc"
@@ -741,6 +742,22 @@ static int boot_android_normal(struct bootflow *bflow)
 			}
 		}
 	}
+
+	/*
+	 * Loki firmware loading. Stock LK loads SCP, SPM, DPM, and
+	 * the modem before the kernel starts, and failure aborts
+	 * boot. The kernel expects this firmware running. Load it
+	 * now, in the stock LK order, before bootm starts the kernel.
+	 * Only on the Android path: U-Boot runs only when Vol Down
+	 * is held, and the mainline path never calls
+	 * boot_android_normal. A missing partition or image fails
+	 * the boot loudly, here, before the kernel starts without
+	 * its firmware. The consys carveouts are DT fixup and run
+	 * later, in ft_board_setup.
+	 */
+	ret = loki_fw_load_all(priv->slot);
+	if (ret < 0)
+		return log_msg_ret("firmware", ret);
 
 	if (priv->slot)
 		free(priv->slot);

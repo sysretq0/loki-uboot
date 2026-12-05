@@ -40,7 +40,7 @@ int loki_fw_load(const char *part_name, const char *image_name,
  * loki_fw_load_scp - load the SCP (tinysys) firmware.
  *
  * Loads tinysys-scp-RV55_A and tinysys-scp-RV55_A_dram from the
- * slotted `scp` partition (slot is "_a" or "_b"), reserves the
+ * slotted `scp` partition (slot is "a" or "b"), reserves the
  * 6 MiB DRAM at 0xBF800000, copies the first 8 KiB to SCP SRAM,
  * writes the info words, and issues the 0xC200040F SMC sequence
  * in the hardware-proven order (sub 2, 1, 3, 4, 5, EMIMPU, sub 0,
@@ -51,8 +51,8 @@ int loki_fw_load_scp(const char *slot);
 /*
  * loki_fw_load_spm - load the SPM firmware.
  *
- * Loads spmfw from the slotted `spmfw` partition (slot is "_a" or
- * "_b") into the 64 KiB reserved region at 0x77FF0000, checks the
+ * Loads spmfw from the slotted `spmfw` partition (slot is "a" or
+ * "b") into the 64 KiB reserved region at 0x77FF0000, checks the
  * SPM2/SPM3 magic, cache-cleans, extracts the version string, and
  * issues SMC 0x82000410(0xDA065731, 1, 0x77FF0000, 0x10000).
  * Returns 0 or a negative errno. Fails loudly, except the version
@@ -72,7 +72,7 @@ const char *loki_fw_spm_version(void);
  * loki_fw_load_dpm - load the DPM firmware.
  *
  * Loads dpmpm and dpmdm from the slotted `dpm` partition (slot is
- * "_a" or "_b", 32 KiB max each), powers up the SRAM, copies
+ * "a" or "b", 32 KiB max each), powers up the SRAM, copies
  * dpmpm to 0x10900000 and dpmdm to 0x10920000, clears
  * 0x10946004/+8, and starts the DPM by setting bit 0 of
  * 0x10940000. Direct register pokes, no SMCs. Returns 0 or a
@@ -84,7 +84,7 @@ int loki_fw_load_dpm(const char *slot);
  * loki_fw_load_modem - load the modem firmware.
  *
  * Loads md1rom, md1dsp, md1drdi from the slotted `md1img`
- * partition (slot is "_a" or "_b") into the modem region, does
+ * partition (slot is "a" or "b") into the modem region, does
  * the MTCMOS power-on, and issues the CCCI SMC 0xC200040B
  * sequence in the hardware-proven order: sub 1, sub 2, sub 3
  * (region table), sub 0xC, EMIMPU setup, sub 8, sub 6 (release).
@@ -95,6 +95,18 @@ int loki_fw_load_dpm(const char *slot);
  * the modem does not come up, the placement is the first suspect.
  */
 int loki_fw_load_modem(const char *slot);
+
+/*
+ * loki_fw_load_all - load all stock firmware, in stock LK order.
+ *
+ * SCP, SPM, DPM, modem, then the late EMIMPU calls. Slot is the
+ * letter ("a" or "b"), as in bootmeth_android.c priv->slot. The
+ * consys carveouts are DT fixup and run later, in ft_board_setup.
+ * Returns 0 or a negative errno. Fails loudly on the first error:
+ * the kernel expects this firmware running, so the boot must not
+ * continue without it. Only called from the Android boot path.
+ */
+int loki_fw_load_all(const char *slot);
 
 /*
  * loki_fw_dt_setup - firmware DT fixups, called from

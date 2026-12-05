@@ -292,11 +292,13 @@ static int fw_smc_check(u32 fid, u64 a0, u64 a1, u64 a2, u64 a3,
 	return 0;
 }
 
-/* Build a slotted partition name, e.g. "scp" + "_a" -> "scp_a". */
+/* Build a slotted partition name, e.g. "scp" + "a" -> "scp_a".
+ * The slot is the letter ("a" or "b"), as in bootmeth_android.c
+ * priv->slot. */
 static void fw_part_name(char *buf, size_t size, const char *base,
 			 const char *slot)
 {
-	snprintf(buf, size, "%s%s", base, slot);
+	snprintf(buf, size, "%s_%s", base, slot);
 }
 
 /* EMIMPU SMC, used by the SCP and modem loads. */
@@ -872,6 +874,74 @@ int loki_fw_load_modem(const char *slot)
 
 	log_info("LOKI FW: modem loaded (md1rom %d, md1dsp %d, md1drdi %d bytes)\n",
 		 rom_size, dsp_size, drdi_size);
+	return 0;
+}
+
+/*
+ * Late EMIMPU calls, exact args from the trace, SEQ 132-137.
+ * They run after the modem sequence, at 7.1 s, interleaved with
+ * other activity (GET_RND, UFS, DAPC). Their attribution is
+ * unproven: they may belong to a later LK stage rather than the
+ * modem load. They are replayed here, at the end of the firmware
+ * loads, because the args are exact and setting the same EMI MPU
+ * protections LK sets is the faithful reproduction.
+ */
+static const struct {
+	u64 addr;
+	u64 size;
+	u64 perm;
+} fw_late_emimpu[] = {
+	{ 0x05009fd6, 0x01009fe7, 0xb6db69 },
+	{ 0x05009fd6, 0x00009fe7, 0xb6db68 },
+	{ 0x1b007f00, 0x01007f50, 0xb6db6d },
+	{ 0x1b007f00, 0x00007f50, 0xb6d028 },
+	{ 0x1200bf00, 0x0100bf60, 0xb6db6d },
+	{ 0x1200bf00, 0x0000bf60, 0xb6da28 },
+};
+
+int loki_fw_load_all(const char *slot)
+{
+	unsigned int i;
+	int ret;
+
+	if (!slot) {
+		log_err("LOKI FW: no slot, cannot load firmware\n");
+		return -EINVAL;
+	}
+
+	/*
+	 * Stock LK order (io_task_start): SCP, SPM, DPM, modem.
+	 * The consys carveouts are DT fixup and run later, in
+	 * ft_board_setup, when the kernel DT is prepared. Only
+	 * U-Boot loads firmware, and only on the Android path
+	 * (U-Boot runs only when Vol Down is held). A stealth boot
+	 * goes to stock LK, which loads the firmware itself.
+	 */
+	ret = loki_fw_load_scp(slot);
+	if (ret)
+		return ret;
+	ret = loki_fw_load_spm(slot);
+	if (ret)
+		return ret;
+	ret = loki_fw_load_dpm(slot);
+	if (ret)
+		return ret;
+	ret = loki_fw_load_modem(slot);
+	if (ret)
+		return ret;
+
+	/* Late EMIMPU calls. Trace SEQ 132-137. */
+	for (i = 0; i < ARRAY_SIZE(fw_late_emimpu); i++) {
+		ret = fw_smc_check(EMIMPU_SMC_FID, 0,
+				   fw_late_emimpu[i].addr,
+				   fw_late_emimpu[i].size,
+				   fw_late_emimpu[i].perm,
+				   "late EMIMPU");
+		if (ret)
+			return ret;
+	}
+
+	log_info("LOKI FW: all firmware loaded (slot %s)\n", slot);
 	return 0;
 }
 
