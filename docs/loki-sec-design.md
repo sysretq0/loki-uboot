@@ -181,20 +181,19 @@ Total: 1 MiB. Split into early and continuous.
 - The ring lives in DRAM. U-Boot must reserve it in the
   DT, as a reserved-memory node, before the kernel boots,
   so the kernel does not overwrite it.
-- Ring address: not decided yet. The old ring was at
-  0xBFF40000, 384 KiB, inside the atf-log-reserved
-  region. The new 1 MiB ring needs a region the kernel
-  will not use. The choice must be documented with a
-  reason. It is an open item, see below.
+- Ring address: provisionally 0xBFF40000, 1 MiB. It extends
+  past the old 384 KiB slot and past the end of the
+  atf-log region (0xC0000000). Whether 0xC0000000..0xC0040000
+  is free DRAM must be verified against the phone's memory
+  map before use. It is an open item, see below.
 
 ### What sec does, in order
 
 1. **Pack-time:** packer patches bl2_ext to install the
-   Stage-1 hook into BL31's RX tail. Hook binary lives
-   in the `loki_sec` subpartition, and the packer embeds
-   it in the bl2_ext patch (as old Loki did with
-   `.incbin`), or the bl2_ext patch loads it from the
-   subpartition. The exact embedding is an open item.
+   Stage-1 hook into BL31's RX tail. The hook binary is
+   embedded in the bl2_ext cave patcher (via `.incbin`),
+   as old Loki did. There is no `loki_sec` subpartition.
+   U-Boot does not load the hook binary.
 2. **Boot, BL31 load:** bl2_ext installs the hook,
    BL31 starts with the hook in place. Tracing is off.
 3. **Boot, U-Boot early:** U-Boot reads boot_para. If
@@ -223,50 +222,106 @@ Total: 1 MiB. Split into early and continuous.
 - The full boot_para format. Only the sec enable flag
   is needed now. The rest of boot_para is a later phase.
 
+## Implementation status
+
+Implemented, on branch `loki`, commits dd35935be96 through 6d484a32fe5:
+
+- `docs/loki-sec-design.md` (this doc).
+- `loki/sec/` — the EL3 hook source (el3_abi.h, bl31_hook.c,
+  bl31_hook.S, bl31_hook.ld, Makefile, targets/mt6789/target_config.h).
+  Hook builds at 1740 bytes, under the 2 KiB budget.
+- `loki/sec/bl2_ext_hook.S`, `bl2_ext_hook.ld` — the bl2_ext cave
+  patcher. Builds at 1936 bytes, inside the 5888-byte cave budget.
+- `board/mediatek/mt6789/sec.c`, `sec.h` — the U-Boot client
+  (SMC, PING, TRACE_CTRL, TRACE_STATUS, READ_RING), the persistent
+  config in the `para` partition (magic LKE3), and early enable
+  from board_late_init.
+- `board/mediatek/mt6789/mt6789.c` — ft_board_setup reserves the
+  1 MiB ring as a no-map reserved-memory node in the kernel DT.
+- `configs/mt6789_advan_x1_defconfig` — CONFIG_OF_BOARD_SETUP=y
+  (so ft_board_setup is called) and CONFIG_CMD_SEC=y.
+- `cmd/sec.c` — the sec command (status, on, off, toggle, ring).
+- `include/configs/mt6789.h` — the Loki Firmware menu entry runs
+  `sec toggle; sec status; sec ring 16`.
+- `scripts/loki-tools/pack.py` — --sec-cave injects the bl2_ext
+  hook into bl2_ext before security patches and cert2, fail-closed
+  on opcode mismatch. Verify checks the EL3 hook.
+- `scripts/build.sh` — builds the sec hook and passes --sec-cave
+  on every pack.
+- `loki/boards/aarch64/advan_x1/board.json` — the el3 section
+  (cave 0x16800, 5888 B; hook 0x66c0; stock target 0x436c4).
+
+Verified: full build + pack + verify passes. Hook injected,
+cert2 OK, EL3 hook OK. Latest packed image SHA
+93837b99228a0065188bce7845f3b4da3326a32f415abda3556bad44973f70b0.
+NOT flashed. The user will test.
+
+Note on install: the hook binary is installed by the packer
+(via the bl2_ext patch) on every pack, but tracing is off
+unless enabled. The hook being present but dormant is not
+"sec installed" in the user-facing sense. "Sec installed"
+means tracing is enabled and the ring is active, which only
+happens when the user toggles it in the menu (writing the
+para config) and reboots. Nothing is active by default.
+
+Note on the `loki_sec` subpartition: the task said sec lives
+in its own subpartition `loki_sec` and U-Boot loads it. That
+is not how the hook is installed. The hook must be installed
+by bl2_ext at BL31 load time, before BL31 starts, because
+U-Boot (EL1) cannot patch BL31's secure RX memory. The hook
+binary is embedded in the bl2_ext cave patcher at pack time
+(via .incbin), as old Loki did. There is no `loki_sec`
+subpartition in the packed image. U-Boot does not load the
+hook binary. It only talks to the already-installed hook via
+SMCs. This is a correction to the task wording, recorded here
+so it is not forgotten.
+
 ## Open / unproven items
 
-1. **Ring address.** Where does the 1 MiB ring live?
-   The old ring was 0xBFF40000, 384 KiB, in the
-   atf-log-reserved region. A 1 MiB ring does not fit
-   in the same 384 KiB slot. The new address must be a
-   region the kernel will not allocate, and must be
-   mappable by BL31's dynamic mmap. The choice needs a
-   memory-map check on the phone (via /proc/iomem) and
-   a reason. Not decided yet.
-2. **bl2_ext patch in the new packer.** The new fork's
-   packer (`scripts/loki-tools/pack.py`) currently only
-   handles the `loki` subpartition and the LK target_init
-   hook. It does not patch bl2_ext. Adding the bl2_ext
-   patch is a packer change. The exact patch (which
-   bytes, where in the bl2_ext subpartition) must be
-   derived from the stock lk.img, and verified by
-   reading back the patched image. Not done yet.
-3. **How the hook binary gets into the bl2_ext patch.**
-   Old Loki embedded it with `.incbin`. The new fork
-   could do the same (build the hook, embed it in the
-   bl2_ext patch at pack time), or the bl2_ext patch
-   could load it from the `loki_sec` subpartition.
-   The task says sec lives in `loki_sec` and U-Boot
-   loads it. That conflicts with the bl2_ext embedding
-   approach. This needs a decision: either the
-   `loki_sec` subpartition is the source the packer
-   reads at pack time (not U-Boot at runtime), or there
-   is a different install mechanism. This is the main
-   open design question.
-4. **boot_para format and location.** boot_para is the
-   planned runtime config in the vfat boot_linux image.
-   The exact layout, and how U-Boot reads/writes it,
-   is not designed yet. Only the sec enable flag is
-   needed for this work. The full format is a later
-   phase.
-5. **BL31 addresses.** The addresses above are inherited
-   from old Loki, verified for Advan X1 v4/v5, BL31 v2.4.
-   They are not re-proven in the new fork. The packer
-   must verify the expected opcodes at the SIP entry and
-   SIP call site before patching (fail-closed, as old
-   Loki did). If the opcodes do not match, the patch
-   must not be applied.
-6. **Does the kernel overwrite the ring?** The DT
+1. **Ring address.** The 1 MiB ring is provisionally at
+   0xBFF40000..0xC0040000. It extends past the end of the
+   atf-log region (0xC0000000). Whether
+   0xC0000000..0xC0040000 is free DRAM must be verified
+   against the phone's memory map before use. If it is not
+   free, the ring base must change. The base is a single
+   #define in target_config.h and sec.h.
+2. **bl2_ext cave.** The cave (0x16800, 5888 B) and hook
+   point (BL at 0x66c0 -> 0x436c4) are inherited from old
+   Loki. The hook point is verified exactly against stock
+   lk.img. The cave is dead eMMC MSDC code. A raw scan
+   found 3 apparent branches into the cave from outside
+   (0x166b0, 0x167d8, 0x1809c). Those may be data words
+   misdecoded as instructions, or dead code referencing
+   itself. Old Loki used this exact cave successfully on
+   this hardware, so it is trusted, but the 3 branches
+   are not fully explained. If the hook misbehaves on
+   hardware, the cave is the first suspect.
+3. **Does the hook actually run on hardware?** The pack
+   and verify pass, but the hook has never run on the
+   phone. The user must flash the image, boot, and run
+   `sec status` in U-Boot. If it says "hook present: yes",
+   the hook is installed and answering. If not, the
+   bl2_ext install or the BL31 addresses are wrong.
+4. **Does tracing capture the early SMCs?** After the
+   hook is confirmed, enable sec via the menu (which
+   writes the para config), reboot, and run `sec ring`
+   in U-Boot. The early ring should show the SCP, SPM,
+   and modem SMCs. If the early ring is empty, the
+   enable timing or the ring mapping is wrong.
+5. **Does the kernel overwrite the ring?** The DT
    reserved-memory node is supposed to prevent it. This
    needs verification on hardware after implementation.
    Not proven yet.
+6. **boot_para format and location.** The sec config
+   lives in the `para` partition (offset 0, magic LKE3).
+   The task said boot_para is in the vfat boot_linux
+   image, but that image does not exist in the new fork
+   yet. The `para` partition is the store for now. The
+   full boot_para format and the vfat image are later
+   phases.
+7. **BL31 addresses.** The addresses are inherited from
+   old Loki, verified for Advan X1 v4/v5, BL31 v2.4.
+   They are not re-proven in the new fork. The packer
+   verifies the SIP entry opcode before patching
+   (fail-closed). If the opcodes do not match, the patch
+   is not applied.

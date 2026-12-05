@@ -1,5 +1,38 @@
 # Loki U-Boot TODO
 
+## Loki sec (EL3) — implemented, needs hardware test
+
+Docs: `docs/loki-sec-design.md`. Implemented on branch `loki`,
+commits dd35935be96 through 6d484a32fe5. Full build + pack +
+verify passes. Latest packed image SHA
+93837b99228a0065188bce7845f3b4da3326a32f415abda3556bad44973f70b0.
+NOT flashed. The user will test.
+
+To test:
+- Flash the image to `lk_b` by SSH (phone in mainline, SSH works).
+  Read back and verify the SHA. Do not reboot unless the user says so.
+- Boot to U-Boot, run `sec status` at the prompt. If it says
+  "hook present: yes", the hook is installed and answering.
+  If not, the bl2_ext install or the BL31 addresses are wrong.
+- Enable sec via the Loki Firmware menu entry (writes the para
+  config), reboot, run `sec ring` in U-Boot. The early ring should
+  show the SCP, SPM, and modem SMCs. If the early ring is empty,
+  the enable timing or the ring mapping is wrong.
+- Verify the kernel does not overwrite the ring (the DT
+  reserved-memory node). Not proven yet.
+
+Unproven:
+- Ring base 0xBFF40000, 1 MiB, extends past the atf-log region
+  (0xC0000000). Whether 0xC0000000..0xC0040000 is free DRAM must
+  be verified against the phone's memory map.
+- bl2_ext cave: 3 apparent branches into the cave from outside
+  (0x166b0, 0x167d8, 0x1809c). May be data misdecoded as code, or
+  dead code. Old Loki used this exact cave successfully.
+- BL31 addresses are inherited from old Loki, not re-proven.
+
+Not implemented: Stage-2 EL3 extension, Loki hyp (EL2),
+Loki init (EL1).
+
 ## Firmware loading
 
 LK loads firmware before the kernel starts, and failure
