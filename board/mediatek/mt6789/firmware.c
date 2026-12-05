@@ -319,6 +319,14 @@ static void fw_part_name(char *buf, size_t size, const char *base,
 #define SCP_SHARED_SIZE		0x7A0000UL
 #define SCP_SMC_FID		0xC200040FU
 
+/*
+ * SCP DRAM image base/size, stashed by the EL2 load phase for the
+ * EL1h start phase. Sub 1 takes (dram_base, dram_size). The start
+ * phase runs after the EL drop, so it cannot recompute them.
+ */
+static u32 scp_dram_base;
+static u32 scp_dram_size;
+
 int loki_fw_load_scp(const char *slot)
 {
 	char part[16];
@@ -338,14 +346,15 @@ int loki_fw_load_scp(const char *slot)
 	 * The kernel builds its own page tables; this mapping is only
 	 * for the load. mmu_map_region splits 2 MiB blocks into 4 KiB
 	 * pages where the range is not 2 MiB aligned.
+	 *
+	 * EL2 phase: loads, SRAM copy, info words, register writes.
+	 * No SMCs here. The SMCs only accept EL1h, so they run in
+	 * loki_fw_start_scp, after the EL drop. The relative order
+	 * of the SMCs is preserved there (sub 2, 1, 3, 4, 5, EMIMPU,
+	 * sub 0, EMIMPU). The loads must finish before sub 1 starts
+	 * the SCP; sub 2 only needs to run before sub 1.
 	 */
 	mmu_map_region(SCP_DRAM_BASE, SCP_DRAM_SIZE, false);
-
-	/* Sub 2: reserve the SCP DRAM region. Trace SEQ 62. */
-	ret = fw_smc_check(SCP_SMC_FID, 2, SCP_DRAM_BASE, SCP_DRAM_SIZE,
-			   0, "SCP sub 2");
-	if (ret)
-		return ret;
 
 	/* Zero the SRAM, as LK does (0x50F58ECC), then load both
 	 * images into DRAM. */
@@ -403,9 +412,48 @@ int loki_fw_load_scp(const char *slot)
 	writel(dram_end, SCP_SRAM_BASE + 28);
 	writel(0, SCP_SRAM_BASE + 44);
 
+	/*
+	 * Register writes at 0x107A5080, between sub 3 and sub 4
+	 * in LK's order. LK 0x50F2783c onwards, after a dsb.
+	 * Register pokes, not SMCs, so they run here at EL2. The
+	 * SMC order is preserved in loki_fw_start_scp.
+	 */
+	__asm__ volatile("dsb sy" : : : "memory");
+	writel(0x11111011, SCP_REG_BASE);
+	writel(1, SCP_REG_BASE + 4);
+	writel(0, SCP_REG_BASE + 8);
+
+	/* Stash the dram base/size for the EL1h start phase. */
+	scp_dram_base = dram_base;
+	scp_dram_size = dram_size;
+
+	log_info("LOKI FW: SCP loaded (RV55_A %d bytes, dram %d bytes)\n",
+		 rv55_size, dram_size);
+	return 0;
+}
+
+/*
+ * loki_fw_start_scp - EL1h phase: the SCP SMC sequence.
+ *
+ * Runs at EL1h, after the EL drop, with the MMU off. Only SMCs
+ * here, no partition reads, no MMU mappings. The SMCs only
+ * accept EL1h; ATF rejects them from EL2. Order is the
+ * hardware-proven order from the trace (SEQ 62-71): sub 2, sub 1,
+ * sub 3, sub 4, sub 5, EMIMPU pair, sub 0, EMIMPU pair.
+ */
+static int loki_fw_start_scp(void)
+{
+	int ret;
+
+	/* Sub 2: reserve the SCP DRAM region. Trace SEQ 62. */
+	ret = fw_smc_check(SCP_SMC_FID, 2, SCP_DRAM_BASE, SCP_DRAM_SIZE,
+			   0, "SCP sub 2");
+	if (ret)
+		return ret;
+
 	/* Sub 1: start the dram image. Trace SEQ 63. */
-	ret = fw_smc_check(SCP_SMC_FID, 1, dram_base, dram_size, 0,
-			   "SCP sub 1");
+	ret = fw_smc_check(SCP_SMC_FID, 1, scp_dram_base, scp_dram_size,
+			   0, "SCP sub 1");
 	if (ret)
 		return ret;
 
@@ -413,15 +461,6 @@ int loki_fw_load_scp(const char *slot)
 	ret = fw_smc_check(SCP_SMC_FID, 3, 0, 0, 0, "SCP sub 3");
 	if (ret)
 		return ret;
-
-	/*
-	 * Register writes at 0x107A5080, between sub 3 and sub 4.
-	 * LK 0x50F2783c onwards, after a dsb.
-	 */
-	__asm__ volatile("dsb sy" : : : "memory");
-	writel(0x11111011, SCP_REG_BASE);
-	writel(1, SCP_REG_BASE + 4);
-	writel(0, SCP_REG_BASE + 8);
 
 	/* Sub 4, sub 5. Trace SEQ 65, 66. */
 	ret = fw_smc_check(SCP_SMC_FID, 4, 0, 0, 0, "SCP sub 4");
@@ -457,8 +496,7 @@ int loki_fw_load_scp(const char *slot)
 	if (ret)
 		return ret;
 
-	log_info("LOKI FW: SCP loaded (RV55_A %d bytes, dram %d bytes)\n",
-		 rv55_size, dram_size);
+	log_info("LOKI FW: SCP started\n");
 	return 0;
 }
 
@@ -524,7 +562,7 @@ int loki_fw_load_spm(const char *slot)
 {
 	char part[16];
 	u32 magic;
-	int size, ret;
+	int size;
 
 	fw_part_name(part, sizeof(part), "spmfw", slot);
 
@@ -560,18 +598,31 @@ int loki_fw_load_spm(const char *slot)
 		log_warning("LOKI FW: spmfw version string not found\n");
 	}
 
-	/*
-	 * Hand the image to ATF. LK 0x50F2AFa4 onwards:
-	 * SMC 0x82000410(0xDA065731, 1, base, 0x10000). Trace SEQ 72.
-	 * What ATF does with it is unproven (no SPM SRAM address
-	 * appears in LK); the SMC itself is hardware-proven.
-	 */
+	/* EL2 phase ends here. The SMC only accepts EL1h, so it
+	 * runs in loki_fw_start_spm, after the EL drop. */
+	log_info("LOKI FW: SPM loaded (%d bytes)\n", size);
+	return 0;
+}
+
+/*
+ * loki_fw_start_spm - EL1h phase: the SPM SMC.
+ *
+ * Runs at EL1h, after the EL drop, with the MMU off. Only the
+ * SMC here. LK 0x50F2AFa4 onwards:
+ * SMC 0x82000410(0xDA065731, 1, base, 0x10000). Trace SEQ 72.
+ * What ATF does with it is unproven; the SMC itself is
+ * hardware-proven.
+ */
+static int loki_fw_start_spm(void)
+{
+	int ret;
+
 	ret = fw_smc_check(SPM_SMC_FID, SPM_SMC_ARG0, 1, SPM_DRAM_BASE,
 			   SPM_DRAM_SIZE, "SPM");
 	if (ret)
 		return ret;
 
-	log_info("LOKI FW: SPM loaded (%d bytes)\n", size);
+	log_info("LOKI FW: SPM started\n");
 	return 0;
 }
 
@@ -781,9 +832,6 @@ int loki_fw_load_modem(const char *slot)
 {
 	char part[16];
 	int rom_size, dsp_size, drdi_size;
-	u64 out0, out1;
-	unsigned int i;
-	int ret;
 
 	fw_part_name(part, sizeof(part), "md1img", slot);
 
@@ -791,6 +839,12 @@ int loki_fw_load_modem(const char *slot)
 	 * The md_mem_usage window is deliberately unmapped in
 	 * U-Boot's mem_map. Map it now, as Normal memory, so the
 	 * images can be written.
+	 *
+	 * EL2 phase: loads and MTCMOS power-on. No SMCs here. The
+	 * CCCI SMCs only accept EL1h, so they run in
+	 * loki_fw_start_modem, after the EL drop. The SMC order is
+	 * preserved there (sub 1, sub 2, sub 3, sub 0xC, EMIMPU,
+	 * sub 8, sub 6).
 	 */
 	mmu_map_region(MD_MEM_BASE, MD_MEM_SIZE, false);
 
@@ -815,10 +869,32 @@ int loki_fw_load_modem(const char *slot)
 	/*
 	 * MTCMOS power-on. LK ccci_md_power_on 0x50F5E390: write
 	 * 0x0B160001 to 0x10006000, then set bit 0x200000 in
-	 * 0x10006008.
+	 * 0x10006008. Register pokes, not SMCs, so they run here
+	 * at EL2.
 	 */
 	writel(0x0B160001, MD_MTCMOS_BASE);
 	writel(readl(MD_MTCMOS_SET_BASE) | 0x200000, MD_MTCMOS_SET_BASE);
+
+	log_info("LOKI FW: modem loaded (md1rom %d, md1dsp %d, md1drdi %d bytes)\n",
+		 rom_size, dsp_size, drdi_size);
+	return 0;
+}
+
+/*
+ * loki_fw_start_modem - EL1h phase: the modem CCCI SMC sequence.
+ *
+ * Runs at EL1h, after the EL drop, with the MMU off. Only SMCs
+ * here, no partition reads, no MMU mappings. The SMCs only
+ * accept EL1h; ATF rejects them from EL2. Order is the
+ * hardware-proven order from the trace (SEQ 73-111): sub 1, sub 2,
+ * sub 3 (region table), sub 0xC, EMIMPU setup, sub 8, sub 6
+ * (release).
+ */
+static int loki_fw_start_modem(void)
+{
+	u64 out0, out1;
+	unsigned int i;
+	int ret;
 
 	/* Sub 1: AP-MD shared memory base. Trace SEQ 73. */
 	ret = fw_smc_check(MD_CCCI_SMC_FID, 1, MD_SMEM_BASE, 0, 0,
@@ -872,8 +948,7 @@ int loki_fw_load_modem(const char *slot)
 	if (ret)
 		return ret;
 
-	log_info("LOKI FW: modem loaded (md1rom %d, md1dsp %d, md1drdi %d bytes)\n",
-		 rom_size, dsp_size, drdi_size);
+	log_info("LOKI FW: modem started\n");
 	return 0;
 }
 
@@ -899,9 +974,24 @@ static const struct {
 	{ 0x1200bf00, 0x0000bf60, 0xb6da28 },
 };
 
+/*
+ * loki_fw_load_all - EL2 phase: load all stock firmware images.
+ *
+ * Loads the images from their partitions into DRAM, copies them
+ * to SRAM where needed, and does the register pokes (SCP info
+ * words and 0x107A5080 writes, DPM SRAM power-up and start, modem
+ * MTCMOS). No SMCs here. The SMCs only accept EL1h, so they run
+ * in loki_fw_start, after the EL drop.
+ *
+ * Stock LK order (io_task_start): SCP, SPM, DPM, modem. The
+ * consys carveouts are DT fixup and run later, in ft_board_setup,
+ * when the kernel DT is prepared. Only U-Boot loads firmware.
+ * Returns 0 or a negative errno. Fails loudly on the first error:
+ * the kernel expects this firmware running, so the boot must not
+ * continue without it.
+ */
 int loki_fw_load_all(const char *slot)
 {
-	unsigned int i;
 	int ret;
 
 	if (!slot) {
@@ -909,14 +999,6 @@ int loki_fw_load_all(const char *slot)
 		return -EINVAL;
 	}
 
-	/*
-	 * Stock LK order (io_task_start): SCP, SPM, DPM, modem.
-	 * The consys carveouts are DT fixup and run later, in
-	 * ft_board_setup, when the kernel DT is prepared. Only
-	 * U-Boot loads firmware, and only on the Android path
-	 * (U-Boot runs only when Vol Down is held). A stealth boot
-	 * goes to stock LK, which loads the firmware itself.
-	 */
 	ret = loki_fw_load_scp(slot);
 	if (ret)
 		return ret;
@@ -927,6 +1009,41 @@ int loki_fw_load_all(const char *slot)
 	if (ret)
 		return ret;
 	ret = loki_fw_load_modem(slot);
+	if (ret)
+		return ret;
+
+	log_info("LOKI FW: all firmware loaded (slot %s)\n", slot);
+	return 0;
+}
+
+/*
+ * loki_fw_start - EL1h phase: issue all the firmware SMCs.
+ *
+ * Runs at EL1h, after the EL drop, with the MMU off, from the
+ * EL1 trampoline. Only SMCs here, no partition reads, no MMU
+ * mappings. The SMCs only accept EL1h; ATF rejects them from
+ * EL2. Order is the hardware-proven order from the trace: SCP
+ * (SEQ 62-71), SPM (SEQ 72), modem (SEQ 73-111), late EMIMPU
+ * (SEQ 132-137). The loads must have finished first, in
+ * loki_fw_load_all, before the kernel boots.
+ *
+ * Returns 0 or a negative errno. Fails loudly on the first
+ * error. The trampoline cannot return to EL2, so on failure it
+ * hangs after logging; the boot must not continue to a kernel
+ * without its firmware.
+ */
+int loki_fw_start(void)
+{
+	unsigned int i;
+	int ret;
+
+	ret = loki_fw_start_scp();
+	if (ret)
+		return ret;
+	ret = loki_fw_start_spm();
+	if (ret)
+		return ret;
+	ret = loki_fw_start_modem();
 	if (ret)
 		return ret;
 
@@ -941,7 +1058,7 @@ int loki_fw_load_all(const char *slot)
 			return ret;
 	}
 
-	log_info("LOKI FW: all firmware loaded (slot %s)\n", slot);
+	log_info("LOKI FW: all firmware started\n");
 	return 0;
 }
 

@@ -4,7 +4,18 @@
  *
  * Stock LK loads firmware before the kernel starts: SCP, SPM, DPM,
  * modem (see docs/firmware-loading.md). U-Boot must reproduce those
- * loads on the Android boot path, before bootm starts the kernel.
+ * loads when it boots a kernel, Android or mainline, before the
+ * kernel starts.
+ *
+ * The loads are split in two phases because of the exception
+ * level. U-Boot runs at EL2, but the firmware SMCs only accept
+ * EL1h. The EL2 phase (loki_fw_load_all) loads the images from
+ * their partitions into DRAM, copies them to SRAM, and does the
+ * register pokes. The EL1h phase (loki_fw_start) issues only
+ * the SMCs, from the EL1 trampoline, after the EL drop and
+ * before the kernel entry. The kernel is booted at EL1 (see
+ * CONFIG_ARMV8_SWITCH_TO_EL1), so it cannot load the firmware
+ * either; U-Boot must do it, after the drop.
  *
  * This header is the U-Boot side of that work. The shared loader
  * helper mirrors stock LK's 0x50F5BAAC(partition, image, dest,
@@ -37,26 +48,26 @@ int loki_fw_load(const char *part_name, const char *image_name,
 		 void *dest, u32 max_size);
 
 /*
- * loki_fw_load_scp - load the SCP (tinysys) firmware.
+ * loki_fw_load_scp - EL2 phase: load the SCP (tinysys) firmware.
  *
  * Loads tinysys-scp-RV55_A and tinysys-scp-RV55_A_dram from the
  * slotted `scp` partition (slot is "a" or "b"), reserves the
  * 6 MiB DRAM at 0xBF800000, copies the first 8 KiB to SCP SRAM,
- * writes the info words, and issues the 0xC200040F SMC sequence
- * in the hardware-proven order (sub 2, 1, 3, 4, 5, EMIMPU, sub 0,
- * EMIMPU). Returns 0 or a negative errno. Fails loudly.
+ * and writes the info words and the 0x107A5080 registers. No
+ * SMCs; they run in the EL1h phase. Returns 0 or a negative
+ * errno. Fails loudly.
  */
 int loki_fw_load_scp(const char *slot);
 
 /*
- * loki_fw_load_spm - load the SPM firmware.
+ * loki_fw_load_spm - EL2 phase: load the SPM firmware.
  *
  * Loads spmfw from the slotted `spmfw` partition (slot is "a" or
  * "b") into the 64 KiB reserved region at 0x77FF0000, checks the
- * SPM2/SPM3 magic, cache-cleans, extracts the version string, and
- * issues SMC 0x82000410(0xDA065731, 1, 0x77FF0000, 0x10000).
- * Returns 0 or a negative errno. Fails loudly, except the version
- * string, which is informational.
+ * SPM2/SPM3 magic, cache-cleans, and extracts the version string.
+ * No SMC; it runs in the EL1h phase. Returns 0 or a negative
+ * errno. Fails loudly, except the version string, which is
+ * informational.
  */
 int loki_fw_load_spm(const char *slot);
 
@@ -81,14 +92,12 @@ const char *loki_fw_spm_version(void);
 int loki_fw_load_dpm(const char *slot);
 
 /*
- * loki_fw_load_modem - load the modem firmware.
+ * loki_fw_load_modem - EL2 phase: load the modem firmware.
  *
  * Loads md1rom, md1dsp, md1drdi from the slotted `md1img`
- * partition (slot is "a" or "b") into the modem region, does
- * the MTCMOS power-on, and issues the CCCI SMC 0xC200040B
- * sequence in the hardware-proven order: sub 1, sub 2, sub 3
- * (region table), sub 0xC, EMIMPU setup, sub 8, sub 6 (release).
- * Returns 0 or a negative errno. Fails loudly.
+ * partition (slot is "a" or "b") into the modem region, and
+ * does the MTCMOS power-on. No SMCs; they run in the EL1h
+ * phase. Returns 0 or a negative errno. Fails loudly.
  *
  * Image placement is inferred from the trace (see the comment at
  * MD_MD1ROM_ADDR), not proven from the md1rom CHECK_HEADER. If
@@ -97,16 +106,32 @@ int loki_fw_load_dpm(const char *slot);
 int loki_fw_load_modem(const char *slot);
 
 /*
- * loki_fw_load_all - load all stock firmware, in stock LK order.
+ * loki_fw_load_all - EL2 phase: load all stock firmware images.
  *
- * SCP, SPM, DPM, modem, then the late EMIMPU calls. Slot is the
- * letter ("a" or "b"), as in bootmeth_android.c priv->slot. The
- * consys carveouts are DT fixup and run later, in ft_board_setup.
- * Returns 0 or a negative errno. Fails loudly on the first error:
- * the kernel expects this firmware running, so the boot must not
- * continue without it. Only called from the Android boot path.
+ * Loads the images from their partitions into DRAM, copies them
+ * to SRAM where needed, and does the register pokes. No SMCs.
+ * Stock LK order: SCP, SPM, DPM, modem. The consys carveouts
+ * are DT fixup and run later, in ft_board_setup. Slot is the
+ * letter ("a" or "b"). Returns 0 or a negative errno. Fails
+ * loudly on the first error: the kernel expects this firmware
+ * running, so the boot must not continue without it. Called
+ * from the bootm flow, before the EL drop, for both Android
+ * and mainline boots.
  */
 int loki_fw_load_all(const char *slot);
+
+/*
+ * loki_fw_start - EL1h phase: issue all the firmware SMCs.
+ *
+ * Runs at EL1h, after the EL drop, with the MMU off, from the
+ * EL1 trampoline. Only SMCs, in the hardware-proven order:
+ * SCP, SPM, modem, late EMIMPU. The SMCs only accept EL1h;
+ * ATF rejects them from EL2. The loads must have finished
+ * first, in loki_fw_load_all. Returns 0 or a negative errno.
+ * Fails loudly. The trampoline cannot return to EL2, so the
+ * boot must not continue on failure.
+ */
+int loki_fw_start(void);
 
 /*
  * loki_fw_dt_setup - firmware DT fixups, called from
