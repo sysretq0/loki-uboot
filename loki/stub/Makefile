@@ -20,7 +20,9 @@ LD := $(CROSS_COMPILE)ld
 OBJCOPY := $(CROSS_COMPILE)objcopy
 
 # Flags, compared with loki-bootloader payload/loki and payload/sec:
-#   -ffreestanding -fno-builtin -fno-pie -fno-pic -Os: same.
+#   -ffreestanding -fno-builtin -fno-pie -fno-pic -O2: same as
+#     early Loki. Space is not a constraint, the cave is 27,552
+#     bytes and the stub is a few KB, so -O2, not -Os.
 #   -mgeneral-regs-only -mstrict-align: same, no FP/SIMD, no
 #     unaligned access. Without -mgeneral-regs-only the compiler
 #     can emit FP/SIMD the LK context does not save, and without
@@ -35,7 +37,7 @@ OBJCOPY := $(CROSS_COMPILE)objcopy
 #     instructions that brick on a different core.
 #   No -fpie, ever: PIE uses a GOT, it will not run at the
 #     cave address. That is the flag that bricks.
-CFLAGS := -nostdlib -ffreestanding -fno-builtin -fno-pie -fno-pic -Os \
+CFLAGS := -nostdlib -ffreestanding -fno-builtin -fno-pie -fno-pic -O2 \
 	  -fno-stack-protector -fno-common -fno-jump-tables -fomit-frame-pointer \
 	  -fno-unwind-tables -fno-asynchronous-unwind-tables \
 	  -Wall -Wextra -Werror -mgeneral-regs-only -mstrict-align \
