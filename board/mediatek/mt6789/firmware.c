@@ -36,6 +36,7 @@
 
 #include <blk.h>
 #include <cpu_func.h>
+#include <env.h>
 #include <errno.h>
 #include <fdt_support.h>
 #include <linux/kernel.h>
@@ -1060,6 +1061,67 @@ int loki_fw_start(void)
 
 	log_info("LOKI FW: all firmware started\n");
 	return 0;
+}
+
+/*
+ * Boot-hook state for the EL1 trampoline.
+ *
+ * loki_fw_loaded is set by loki_fw_load_all on success. The
+ * trampoline only runs the EL1h SMC phase if the loads ran;
+ * otherwise it jumps straight to the kernel. loki_fw_kernel_ep
+ * holds the real kernel entry, stashed by loki_fw_el1_entry
+ * before the EL drop, for the trampoline to jump to after the
+ * SMCs. Both live in U-Boot's image and are readable at EL1h
+ * with the MMU off (physical addresses).
+ */
+static bool loki_fw_loaded;
+u64 loki_fw_kernel_ep;
+
+int loki_fw_boot_load(void)
+{
+	const char *slot;
+	int ret;
+
+	/*
+	 * The slot comes from the android_slot env var, set by
+	 * `bcb ab_select android_slot` in menucmd before the menu
+	 * appears. It is set for every menu boot, Android and
+	 * mainline. If it is missing (a direct `bootm` without the
+	 * menu), skip the loads with a warning rather than failing:
+	 * the boot may be a dry run or a manual boot that does not
+	 * need firmware. Menu boots always have it.
+	 */
+	slot = env_get("android_slot");
+	if (!slot) {
+		log_warning("LOKI FW: android_slot not set, skipping firmware load\n");
+		return 0;
+	}
+
+	ret = loki_fw_load_all(slot);
+	if (ret)
+		return ret;
+
+	loki_fw_loaded = true;
+	return 0;
+}
+
+void *loki_fw_el1_entry(void *fdt, void *kernel_ep)
+{
+	/*
+	 * Called from switch_to_el1, at EL2, before the EL drop.
+	 * If the loads ran, stash the real kernel entry and return
+	 * the trampoline, which runs the EL1h SMC phase and then
+	 * jumps to the kernel. If the loads did not run, return the
+	 * kernel entry directly: the trampoline has nothing to do
+	 * and the kernel boots as before. fdt is unused here; the
+	 * trampoline receives it as x0 from armv8_switch_to_el1.
+	 */
+	(void)fdt;
+	if (!loki_fw_loaded)
+		return kernel_ep;
+
+	loki_fw_kernel_ep = (u64)kernel_ep;
+	return loki_fw_el1_trampoline;
 }
 
 /*

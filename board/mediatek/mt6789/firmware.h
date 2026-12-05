@@ -134,6 +134,48 @@ int loki_fw_load_all(const char *slot);
 int loki_fw_start(void);
 
 /*
+ * loki_fw_kernel_ep - real kernel entry, for the EL1 trampoline.
+ *
+ * Set by loki_fw_el1_entry before the EL drop. The trampoline
+ * jumps to it after the EL1h SMC phase, with x0 = FDT.
+ */
+extern u64 loki_fw_kernel_ep;
+
+/*
+ * loki_fw_el1_trampoline - EL1h firmware start, then boot the
+ * kernel. Assembly, in fw_trampoline.S.
+ *
+ * Entered at EL1h from armv8_switch_to_el1, with x0 = FDT.
+ * Calls loki_fw_start, then jumps to loki_fw_kernel_ep with
+ * x0 = FDT, x1-x3 = 0. If loki_fw_start fails, hangs; there is
+ * no EL2 to return to.
+ */
+void loki_fw_el1_trampoline(void);
+
+/*
+ * loki_fw_boot_load - bootm hook, EL2 load phase.
+ *
+ * Called from do_bootm_linux before boot_jump_linux, for every
+ * real Linux boot (Android and mainline), not for FAKE_GO dry
+ * runs. Reads the slot from the android_slot env var and runs
+ * loki_fw_load_all. Returns 0 or a negative errno. A missing
+ * slot env var skips the loads with a warning. Sets the loaded
+ * flag on success, so the trampoline knows to run the SMCs.
+ */
+int loki_fw_boot_load(void);
+
+/*
+ * loki_fw_el1_entry - bootm hook, EL1 entry selection.
+ *
+ * Called from switch_to_el1, at EL2, before the EL drop.
+ * Returns the entry point for armv8_switch_to_el1: the
+ * trampoline if the loads ran, the kernel entry directly if
+ * they did not. Stashes the kernel entry in loki_fw_kernel_ep
+ * when returning the trampoline.
+ */
+void *loki_fw_el1_entry(void *fdt, void *kernel_ep);
+
+/*
  * loki_fw_dt_setup - firmware DT fixups, called from
  * ft_board_setup before the kernel boots.
  *

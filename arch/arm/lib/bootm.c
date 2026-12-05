@@ -236,17 +236,43 @@ __weak void update_os_arch_secondary_cores(uint8_t os_arch)
 }
 
 #ifdef CONFIG_ARMV8_SWITCH_TO_EL1
+/*
+ * Loki firmware loading, EL1 trampoline selection. Weak: boards
+ * without firmware loading boot the kernel directly.
+ *
+ * loki_fw_boot_load runs the EL2 load phase (partition reads)
+ * before the EL drop. loki_fw_el1_entry picks the EL1 entry:
+ * the trampoline if the loads ran, the kernel entry if not.
+ * Both are implemented in board/mediatek/mt6789/firmware.c.
+ * The trampoline runs the EL1h SMC phase, then jumps to the
+ * kernel. The SMCs only accept EL1h; ATF rejects them from EL2.
+ */
+__weak int loki_fw_boot_load(void)
+{
+	return 0;
+}
+
+__weak void *loki_fw_el1_entry(void *fdt, void *kernel_ep)
+{
+	(void)fdt;
+	return kernel_ep;
+}
+
 static void switch_to_el1(void)
 {
 	if ((IH_ARCH_DEFAULT == IH_ARCH_ARM64) &&
 	    (images.os.arch == IH_ARCH_ARM))
 		armv8_switch_to_el1(0, (u64)gd->bd->bi_arch_number,
 				    (u64)images.ft_addr, 0,
-				    (u64)images.ep,
+				    (u64)loki_fw_el1_entry(
+					    images.ft_addr,
+					    (void *)images.ep),
 				    ES_TO_AARCH32);
 	else
 		armv8_switch_to_el1((u64)images.ft_addr, 0, 0, 0,
-				    images.ep,
+				    (u64)loki_fw_el1_entry(
+					    images.ft_addr,
+					    (void *)images.ep),
 				    ES_TO_AARCH64);
 }
 #endif
@@ -388,6 +414,23 @@ int do_bootm_linux(int flag, struct bootm_info *bmi)
 	}
 
 	if (flag & (BOOTM_STATE_OS_GO | BOOTM_STATE_OS_FAKE_GO)) {
+		/*
+		 * Loki firmware loading, EL2 phase. Loads the stock
+		 * firmware images (SCP, SPM, DPM, modem) from their
+		 * partitions into DRAM, before the EL drop and before
+		 * the kernel starts. Runs for every real Linux boot,
+		 * Android and mainline, not for FAKE_GO dry runs.
+		 * The EL1h SMC phase runs later, from the trampoline.
+		 * Weak: boards without firmware loading do nothing.
+		 * A load failure aborts the boot here, before the
+		 * kernel starts without its firmware.
+		 */
+		if (!(flag & BOOTM_STATE_OS_FAKE_GO)) {
+			int ret = loki_fw_boot_load();
+
+			if (ret)
+				return ret;
+		}
 		boot_jump_linux(images, flag);
 		return 0;
 	}

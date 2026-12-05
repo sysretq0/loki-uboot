@@ -744,20 +744,14 @@ static int boot_android_normal(struct bootflow *bflow)
 	}
 
 	/*
-	 * Loki firmware loading. Stock LK loads SCP, SPM, DPM, and
-	 * the modem before the kernel starts, and failure aborts
-	 * boot. The kernel expects this firmware running. Load it
-	 * now, in the stock LK order, before bootm starts the kernel.
-	 * Only on the Android path: U-Boot runs only when Vol Down
-	 * is held, and the mainline path never calls
-	 * boot_android_normal. A missing partition or image fails
-	 * the boot loudly, here, before the kernel starts without
-	 * its firmware. The consys carveouts are DT fixup and run
-	 * later, in ft_board_setup.
+	 * Loki firmware loading now runs in the bootm flow, not
+	 * here. do_bootm_linux calls loki_fw_boot_load (the EL2
+	 * load phase) before the EL drop, for both Android and
+	 * mainline boots, and the EL1 trampoline runs the SMC
+	 * phase after the drop. The SMCs only accept EL1h; they
+	 * cannot run here at EL2. The consys carveouts are DT
+	 * fixup and run later, in ft_board_setup.
 	 */
-	ret = loki_fw_load_all(priv->slot);
-	if (ret < 0)
-		return log_msg_ret("firmware", ret);
 
 	if (priv->slot)
 		free(priv->slot);
