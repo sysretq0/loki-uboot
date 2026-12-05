@@ -24,6 +24,7 @@
  * logging. Hook presence means a valid ring header in DRAM.
  */
 #include "loki_rt/sec.hpp"
+#include "loki_rt/smc_names.hpp"
 
 #include <csignal>
 #include <cstdio>
@@ -118,16 +119,17 @@ bool record_matches(const SmcRecord& rec, WorldFilter filter) {
 void print_record(uint64_t seq, const SmcRecord& rec) {
     const char* ns = rec.is_normal_world() ? "N" : "S";
     const char* early = rec.is_early() ? "E" : " ";
-    std::printf("%5llu %12llu %08x %s%s cpu%u a1=%016llx r0=%016llx\n",
+    std::printf("%5llu %12llu %08x %s%s cpu%u a1=%016llx r0=%016llx %s\n",
                 static_cast<unsigned long long>(seq),
                 static_cast<unsigned long long>(rec.cntpct),
                 rec.fid, ns, early, static_cast<unsigned>(rec.cpu),
                 static_cast<unsigned long long>(rec.a1),
-                static_cast<unsigned long long>(rec.r0));
+                static_cast<unsigned long long>(rec.r0),
+                decode_smc_name(rec.fid).c_str());
 }
 
 void print_record_header() {
-    std::printf("seq      cntpct       fid      NS  cpu  a1                 r0\n");
+    std::printf("seq      cntpct       fid      NS  cpu  a1                 r0                 name\n");
 }
 
 // Load the full 512 KiB ring from /dev/mem or from a file.

@@ -45,9 +45,10 @@ endif
 OUT_DIR := $(BUILD_ROOT)/$(ARCH)
 OBJ_DIR := $(OUT_DIR)/.obj
 BIN     := $(OUT_DIR)/loki
-SRCS    := src/main.cpp src/common.cpp src/sec.cpp
+SRCS    := src/main.cpp src/common.cpp src/sec.cpp src/smc_names.cpp
 OBJS    := $(patsubst src/%.cpp,$(OBJ_DIR)/%.o,$(SRCS))
 HEADERS := include/loki_rt/common.hpp include/loki_rt/sec.hpp \
+           include/loki_rt/smc_names.hpp \
            ../loki/sec/el3_abi.h
 
 all: $(BIN)
