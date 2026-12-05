@@ -80,17 +80,15 @@
  * 0x60000000 and clear of the kernel at 0x40000000
  * and the DTB at 0x47c80000.
  */
-/* Loki Firmware menu entry command. When sec was built in
- * (CONFIG_LOKI_SEC), the entry toggles sec and shows its status
- * and ring. When sec was not built in, there is no sec command,
- * so the entry says so and returns to the menu. This must be a
- * separate macro: #ifdef cannot appear inside the
- * CFG_EXTRA_ENV_SETTINGS string continuation below. */
-#ifdef CONFIG_LOKI_SEC
-#define LOKI_FIRMWARE_MENU_CMD "sec toggle; sec status; sec ring 16; "
-#else
-#define LOKI_FIRMWARE_MENU_CMD "echo Loki sec is not built in (CONFIG_LOKI_SEC is not set); "
-#endif
+/* Loki Firmware menu entry (3). Opens the loki_fw submenu
+ * (cmd/loki_fw.c): session-only toggles for sec, hyp, init, plus
+ * clear/select all, and Back to the main menu. The submenu never
+ * writes the persistent config in para; sec toggles use the
+ * TRACE_CTRL SMC only. hyp/init are not implemented yet and their
+ * toggles flip RAM flags only. When sec was not built in
+ * (CONFIG_LOKI_SEC), the submenu still opens; the sec entry shows
+ * [not built in] and hyp/init still toggle. The entry itself needs
+ * no conditional macro, so main menu numbering (0-8) is unchanged. */
 
 #define CFG_EXTRA_ENV_SETTINGS \
 	"stdin=serial,button-kbd\0" \
@@ -121,8 +119,7 @@
 		"bootmeth order efi efi_mgr; " \
 		"bootflow scan -lb; pause; run menucmd\0" \
 	"bootmenu_3=Loki Firmware=" \
-		LOKI_FIRMWARE_MENU_CMD \
-		"pause; run menucmd\0" \
+		"loki_fw; run menucmd\0" \
 	"bootmenu_4=USB Fastboot Mode=" \
 		"echo Starting USB Fastboot (scsi 2)...; " \
 		"fastboot usb 0; pause; run menucmd\0" \
