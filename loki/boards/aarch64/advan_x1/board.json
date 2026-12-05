@@ -1,7 +1,12 @@
 {
-  "_note": "Board facts for ADVAN X1 (MT6789, aarch64). No stock LK symbols, no cave. Facts only, no defaults for facts. cert and security_patch_rules are from loki-bootloader verified board.",
+  "_note": "Board facts for ADVAN X1 (MT6789, aarch64). Stock LK addresses live here, in hook and lk_symbols, and only here. lk_symbols holds ONLY what the stub cannot do without stock LK: bio_open/read/close, to read UFS. Everything else the stub does itself.",
   "arch": "aarch64",
   "board": "advan_x1",
+  "cave": {
+    "addr_start": "0xFFFF000050F1F240",
+    "name": "DEADCODE_MSDC_EMMC",
+    "size_bytes": 27552
+  },
   "cert": {
     "mode": "override"
   },
@@ -21,21 +26,10 @@
     "width": 1080
   },
   "hook": {
-    "HOOK_BL2_EXT_STAGING": {
-      "address": "0xFFFF000062F04EE8",
-      "function": "app_load_bl33",
-      "in": "bl2_ext, EL3, before stock LK is loaded"
-    },
-    "HOOK_TARGET_INIT_CALL": {
-      "caller_va": "0xFFFF000050F04A2C",
-      "in": "bootstrap2(), after platform_init(), before apps_init()",
-      "stock_target_va": "0xFFFF000050F46378"
-    },
-    "choices": [
-      "HOOK_TARGET_INIT_CALL",
-      "HOOK_BL2_EXT_STAGING"
-    ],
-    "default": "HOOK_TARGET_INIT_CALL"
+    "caller_va": "0xFFFF000050F04A2C",
+    "cave_size": 27552,
+    "cave_va": "0xFFFF000050F1F240",
+    "stock_target_va": "0xFFFF000050F46378"
   },
   "key_combination": [
     "VOL_DOWN"
@@ -48,6 +42,11 @@
   "lk": {
     "load_addr": "0xFFFF000050F00000",
     "payload_size": 667424
+  },
+  "lk_symbols": {
+    "bio_close": "0xFFFF000050F55D0C",
+    "bio_open_by_label": "0xFFFF000050F55D7C",
+    "bio_read": "0xFFFF000050F55E08"
   },
   "manufacturer": "Advan",
   "preboot_gpio_high": [
@@ -137,5 +136,6 @@
   },
   "soc": "mt6789",
   "status": "scaffold",
-  "stock_lk_sha256": "a11516b640cfdadfc616dcca9db0160ad72dd473a035830b08ed5802883ae834"
+  "stock_lk_sha256": "a11516b640cfdadfc616dcca9db0160ad72dd473a035830b08ed5802883ae834",
+  "subpart_offset": "0x210000"
 }

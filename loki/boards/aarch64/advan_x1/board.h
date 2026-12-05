@@ -48,4 +48,37 @@
 #define LOKI_BOARD_DEFAULT_KEY_COMBINATION \
 	(1U << 1) /* LOKI_KEY_VOL_DOWN */
 
+/*
+ * Loader stub facts. These are Advan X1 stock LK addresses,
+ * ported by reversing stock LK. They live here, in the board
+ * file, and only here. Generic stub code must never hardcode
+ * them. A new board copies this file and fills in its own.
+ *   - bio_open_by_label / bio_read / bio_close: read the `loki`
+ *     subpartition from UFS. At hook time UFS is LK's, and no
+ *     own UFS driver exists yet. That is the ONLY thing the
+ *     stub cannot do without stock LK. Loading only, never
+ *     keys, display, or decisions. Everything else the stub
+ *     does itself, in hardware: keypad, UART, framebuffer
+ *     from OVL0, watchdog restart, slot by trying lk_a,
+ *     then lk_b, then lk.
+ * Cave: DEADCODE_MSDC_EMMC, holds ONLY the stub, not Loki.
+ * Hook: HOOK_TARGET_INIT_CALL, in bootstrap2().
+ * Chainload: U-Boot at 0x60000000, PT_L1 at 0x601F0000.
+ * Framebuffer: 0xFE007000, 1080x2460, stride 4352.
+ */
+#define LOKI_BOARD_HOOK_CALLER_VA	0xFFFF000050F04A2CULL
+#define LOKI_BOARD_HOOK_STOCK_TARGET_VA	0xFFFF000050F46378ULL
+#define LOKI_BOARD_CAVE_ADDR		0xFFFF000050F1F240ULL
+#define LOKI_BOARD_CAVE_SIZE		27552U
+#define LOKI_BOARD_SUBPART_OFFSET	0x210000ULL
+#define LOKI_BOARD_CHAINLOAD_PHYS_BASE	0x60000000ULL
+#define LOKI_BOARD_PT_L1_PHYS		0x601F0000ULL
+#define LOKI_BOARD_FB_PHYS_0		0xFE007000U
+#define LOKI_BOARD_FB_PA_MIN		0xFE000000U
+#define LOKI_BOARD_FB_PA_MAX		0xFF800000U
+
+#define LOKI_LK_BIO_OPEN_BY_LABEL	0xFFFF000050F55D7CULL
+#define LOKI_LK_BIO_READ		0xFFFF000050F55E08ULL
+#define LOKI_LK_BIO_CLOSE		0xFFFF000050F55D0CULL
+
 #endif

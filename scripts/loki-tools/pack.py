@@ -5,7 +5,7 @@
 Ported from loki-bootloader/tools/pack.py, adapted for Loki-U-Boot v1.
 
 Differences from loki-bootloader, by design:
-  - v1 only, subpartition only. No replace-lk, no cave, no sec/hyp,
+  - v1 only, subpartition only. No replace-lk, no sec/hyp,
     no tee, no mainline_android hooks.
   - The `loki` subpartition IS U-Boot itself (u-boot.bin), with the
     64-byte Loki header from mkimg.py: magic "LOKI", version 3,
@@ -27,15 +27,16 @@ Differences from loki-bootloader, by design:
     1,966,080-byte cap, from advan-x1-uboot, is legacy
     and removed. Pack fails closed if U-Boot is bigger
     than the space that is actually free.
-  - Hook patching is NOT done here yet. The stock LK hook at
-    HOOK_TARGET_INIT_CALL (caller 0xFFFF000050F04A2C, stock target
-    0xFFFF000050F46378) must branch to a loader stub that loads
-    the `loki` subpartition and calls loki_entry(). That loader
-    stub does not exist yet. Packing a container without it would
-    silently produce a container that never enters U-Boot, so
-    pack.py fails closed: it injects the subpartition, but it
-    does not patch the hook, and verify() does not claim the
-    hook is patched. The hook patch is the next step, not this one.
+  - Hook patching IS done here, ported from loki-bootloader.
+    The stub binary, build/loki-stub.bin, is injected into
+    the LK cave, DEADCODE_MSDC_EMMC at 0xFFFF000050F1F240,
+    27,552 bytes, and the hook at HOOK_TARGET_INIT_CALL
+    (caller 0xFFFF000050F04A2C, stock target 0xFFFF000050F46378)
+    is patched from `bl target_init` to `bl cave_start`.
+    Pack fails closed if the stock opcode does not match.
+    The cave holds ONLY the stub, not Loki itself. Loki
+    itself is U-Boot, in the `loki` subpartition, loaded
+    by the stub.
 
 Usage:
   pack.py --board advan_x1 --stock <lk.img> --out <lk_loki.img>
@@ -55,7 +56,26 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cert2
 import mkimg
 import patches
+from arch_enc import encode_hook_call
 from mkimg import Container, MkimgError, Subpartition
+
+# Hook, v1: HOOK_TARGET_INIT_CALL, caller in bootstrap2(),
+# stock target is the empty target_init stub.
+# All values come from board.json "hook", per board.
+# Nothing here is hardcoded for Advan.
+LK_LOAD_VA = 0xFFFF000050F00000
+
+
+def hook_values(data):
+    hook = data.get("hook") or {}
+    for k in ("caller_va", "stock_target_va", "cave_va", "cave_size"):
+        if k not in hook:
+            raise PackError("board.json is missing hook.%s; "
+                            "a board must port its hook facts" % k)
+    return (parse_int(hook["caller_va"]),
+            parse_int(hook["stock_target_va"]),
+            parse_int(hook["cave_va"]),
+            int(hook["cave_size"]))
 
 
 def apply_cert_config(cert_mode, allow_no_cert, subpartitions):
@@ -118,7 +138,7 @@ def make_loki_subpart(raw_payload, build_id, maddr=0):
 
 
 def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
-         allow_no_cert=False, allow_no_patches=False):
+         allow_no_cert=False, allow_no_patches=False, stub_path=None):
     data = load_board(board)
     container_size = parse_int(data["container_size"])
 
@@ -138,11 +158,49 @@ def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
     # No legacy size cap. The real limit is the container, checked
     # below: packed blob must fit container_size.
 
+    stub_raw = b""
+    if stub_path:
+        with open(stub_path, "rb") as f:
+            stub_raw = f.read()
+        _, _, _, cave_size = hook_values(data)
+        if len(stub_raw) > cave_size:
+            raise PackError("loki-stub.bin is %d bytes, over cave size %d"
+                            % (len(stub_raw), cave_size))
+
     stock = Container.parse(stock_raw)
     if stock.has("loki"):
         raise PackError("stock container already has a 'loki' subpartition")
     if stock.find_subpartition("lk") is None:
         raise PackError("stock container needs a 'lk' subpartition")
+
+    # Loader stub, ported from loki-bootloader _inject_lk_hook.
+    # Inject the stub into the LK cave, then patch the hook.
+    # The cave holds only the stub, not Loki itself.
+    # This runs BEFORE security patches and cert2, so cert2
+    # is computed from the final lk, with the stub in it.
+    if stub_raw:
+        hook_caller, hook_stock, hook_cave, _ = hook_values(data)
+        lk_sp = stock.find_subpartition("lk")
+        cave_off = hook_cave - LK_LOAD_VA
+        hook_off = hook_caller - LK_LOAD_VA
+        expected = encode_hook_call("aarch64", hook_caller, hook_stock)
+        if lk_sp.data[hook_off:hook_off + 4] != expected:
+            raise PackError(
+                "hook at 0x%X is not 'bl target_init' (got %s, expected %s); "
+                "refusing to patch"
+                % (hook_caller, lk_sp.data[hook_off:hook_off + 4].hex(),
+                   expected.hex()))
+        patched = encode_hook_call("aarch64", hook_caller, hook_cave)
+        lk_data = bytearray(lk_sp.data)
+        lk_data[cave_off:cave_off + len(stub_raw)] = stub_raw
+        lk_data[hook_off:hook_off + 4] = patched
+        lk_sp.data = bytes(lk_data)
+        print("pack.py: loader stub injected into cave (%d bytes), "
+              "hook patched to 0x%X" % (len(stub_raw), hook_cave))
+    else:
+        print("pack.py: WARNING: no --stub given, hook NOT patched. "
+              "This container will not enter U-Boot.")
+
 
     # Security patches first, on stock subpartitions only, fail closed
     # on count mismatch. Then cert2, on stock subpartitions only
@@ -197,9 +255,6 @@ def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
         f.write(blob)
     print("pack.py: %s packed (subpartition, build_id=%s, %d bytes, "
           "u-boot %d bytes)" % (board, build_id, len(blob), len(uboot_raw)))
-    print("pack.py: NOTE: LK hook at HOOK_TARGET_INIT_CALL is NOT patched "
-          "yet. No loader stub exists. This container will not enter "
-          "U-Boot until the hook patch lands.")
     return build_id
 
 
@@ -240,10 +295,33 @@ def verify(board, path):
         if verified:
             print("verify: cert2 OK for: %s" % ", ".join(verified))
 
+    # Hook check: lk subpartition must branch to the cave, and the
+    # cave must start with the stub. The stub entry is a branch
+    # to the trampoline, so the first word is a `b` to within
+    # the stub, not the stock dead-code bytes.
+    lk_sp = cont.find_subpartition("lk")
+    if lk_sp is None:
+        raise PackError("verify: missing subpartition 'lk'")
+    hook_caller, _hook_stock, hook_cave, _ = hook_values(data)
+    hook_off = hook_caller - LK_LOAD_VA
+    patched = encode_hook_call("aarch64", hook_caller, hook_cave)
+    if lk_sp.data[hook_off:hook_off + 4] != patched:
+        raise PackError("verify: LK hook is not patched to the cave "
+                        "(got %s, expected %s)"
+                        % (lk_sp.data[hook_off:hook_off + 4].hex(),
+                           patched.hex()))
+    cave_off = hook_cave - LK_LOAD_VA
+    cave = lk_sp.data[cave_off:cave_off + 4]
+    # Stub entry starts with `stp x29, x30, [sp, #-32]!`,
+    # opcode 0xa9be7bfd, little-endian bytes fd7bbea9.
+    if cave != bytes.fromhex("fd7bbea9"):
+        raise PackError("verify: cave does not start with the stub entry "
+                        "(got %s)" % cave.hex())
+    print("verify: hook OK (bl 0x%X -> cave 0x%X, stub present)"
+          % (hook_caller, hook_cave))
+
     print("verify: %s OK (subpartition, build_id sha256 %s, u-boot %d bytes)"
           % (board, build_id.hex(), pay_sz))
-    print("verify: NOTE: LK hook is NOT verified. Hook patching is not "
-          "implemented yet.")
     return True
 
 
@@ -253,6 +331,7 @@ def main(argv=None):
     ap.add_argument("--stock", help="stock lk.img container")
     ap.add_argument("--out", help="output container path")
     ap.add_argument("--uboot", help="u-boot.bin to pack as the 'loki' subpartition")
+    ap.add_argument("--stub", help="loki-stub.bin to inject into the LK cave")
     ap.add_argument("--verify", metavar="FILE", help="verify a packed container")
     ap.add_argument("--strict-sha", action="store_true",
                     help="verify stock SHA-256 matches board.json")
@@ -271,7 +350,8 @@ def main(argv=None):
         pack(args.board, args.stock, args.out, args.uboot,
              strict_sha=args.strict_sha,
              allow_no_cert=args.allow_no_cert,
-             allow_no_patches=args.allow_no_patches)
+             allow_no_patches=args.allow_no_patches,
+             stub_path=args.stub)
         return 0
     except (PackError, MkimgError, patches.PatchVerificationError,
             cert2.Cert2VerificationError) as e:
