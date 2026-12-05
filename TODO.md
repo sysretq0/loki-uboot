@@ -6,16 +6,17 @@ Docs: `docs/loki-sec-design.md`. Implemented on branch `loki`,
 commits dd35935be96 through 6d484a32fe5, plus fixes
 072b496019d (512 KiB ring), 4ac8ba4428e (remove
 unimplemented ABI commands), f35dd28df1c (sec ring dumps
-early + continuous, NS filter). Full build + pack +
-verify passes. Latest packed image SHA
-87d5de2578ee713d2f0c4066dd3b157c6753b0c625dbde1c71c08ec3d74e38b4.
+early + continuous, NS filter), 5eae8e2cf8b and 9b3f3baf8ee
+(Loki Firmware submenu, session-only toggles). Full build +
+pack + verify passes. Latest packed image SHA
+09fe1248aff2ef183841e5b09d55019f6387022981ee6d16e13d303744681436.
 NOT flashed. The user will test.
 
 Compile-time gating: CONFIG_LOKI_SEC (default y). When
 set, sec is built and installed as above. When not set,
 no sec code is built, bl2_ext is left unpatched (hook
 site bytes exactly stock), the sec command is absent,
-and the menu says sec is not built in. Verified both
+and the submenu's sec entry shows [not built in]. Verified both
 ways; the disabled build packs and verifies cleanly.
 
 To test:
@@ -24,10 +25,13 @@ To test:
 - Boot to U-Boot, run `sec status` at the prompt. If it says
   "hook present: yes", the hook is installed and answering.
   If not, the bl2_ext install or the BL31 addresses are wrong.
-- Enable sec via the Loki Firmware menu entry (writes the para
-  config), reboot, run `sec ring` in U-Boot. The early ring should
-  show the SCP, SPM, and modem SMCs. If the early ring is empty,
-  the enable timing or the ring mapping is wrong.
+- Enable sec persistently with a manual write (`loki sec config
+  on`, or `sec on` at the U-Boot prompt), reboot, run `sec ring`
+  in U-Boot. The early ring should show the SCP, SPM, and modem
+  SMCs. If the early ring is empty, the enable timing or the ring
+  mapping is wrong. (Toggling sec on in the Loki Firmware submenu
+  enables tracing for the current session only; it does not
+  persist across reboot.)
 - Verify the kernel does not overwrite the ring (the DT
   reserved-memory node). Not proven yet.
 

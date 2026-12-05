@@ -184,23 +184,34 @@ Installation is controlled by compile-time config.
 
 Verified both ways. Enabled build: hook installed,
 verify passes. Disabled build: sec command absent,
-menu says sec is not built in, verify says EL3 hook
-not installed, and the bl2_ext hook site bytes are
+the submenu's sec entry shows [not built in], verify says
+EL3 hook not installed, and the bl2_ext hook site bytes are
 exactly stock.
 
-### Toggle by menu, persistent via boot_para
+### Toggle by menu (session only), persistent by manual write
 
-- Sec tracing is ONLY enabled if toggled by the menu
-  (Loki Firmware entry). Not enabled by default.
-- The toggle writes a flag to boot_para (persistent
-  config, in the vfat boot_linux image). boot_para is
-  the planned runtime config store.
-- On the next boot, U-Boot reads boot_para early, sees
-  sec is enabled, and issues an SMC to the hook to
-  enable tracing, before firmware loading. So the early
-  SMCs are captured on the next boot.
-- The menu entry also reads the ring, so the user can
-  see the SMCs that happened during boot.
+- Sec tracing is opt-in. Not enabled by default.
+- The Loki Firmware entry opens a submenu (cmd/loki_fw.c) with
+  session-only toggles: sec, hyp, init, plus clear/select all.
+  The toggles change in-memory state for the current U-Boot
+  session. They never write the persistent config.
+- The sec toggle flips live tracing via the TRACE_CTRL SMC only
+  (loki_sec_enable/loki_sec_disable). It never calls `sec
+  on/off/toggle` and never touches para. If tracing was enabled
+  at boot by the persistent config, the submenu shows sec ON;
+  toggling it OFF disables tracing for this session only, and
+  the next boot turns it on again, because para is untouched.
+- Persistent enable is a separate manual write, not a menu
+  action: the runtime binary `loki sec config on/off`, or `sec
+  on/off` at the U-Boot prompt (which writes para). On the next
+  boot, U-Boot reads para early (board_late_init), sees sec is
+  enabled, and issues an SMC to the hook to enable tracing,
+  before firmware loading. So the early SMCs are captured on
+  the next boot.
+- hyp and init are not implemented yet. Their submenu toggles
+  flip RAM flags only and have no effect. The entries say so.
+- The submenu does not dump the ring. The ring is read with
+  `sec ring` at the U-Boot prompt, or with the runtime binary.
 
 ### Ring layout (agreed)
 
@@ -254,9 +265,10 @@ Total: 512 KiB. Split into early and continuous.
 5. **Boot, kernel:** U-Boot reserves the ring in the DT
    (reserved-memory node). The kernel does not overwrite
    it. The hook keeps recording into the continuous ring.
-6. **Menu:** the Loki Firmware entry toggles sec (writes
-   boot_para for the next boot) and reads the ring (shows
-   the SMCs).
+6. **Menu:** the Loki Firmware entry opens the submenu
+   (cmd/loki_fw.c). Its sec toggle flips live tracing for
+   this session only (TRACE_CTRL SMC, no para write). The
+   ring is read with `sec ring` at the prompt.
 
 ### What is NOT implemented now
 
@@ -301,7 +313,7 @@ Implemented, on branch `loki`, commits dd35935be96 through 6d484a32fe5:
   records, the firmware loading SMCs) first, then the last n
   records from the continuous ring (default 16), filtered by
   world using the NS flag: all (default), secure only, normal
-  only. `sec ring 16` is what the menu runs. Each record shows
+  only. Each record shows
   a decoded SMC name after r0 (see below).
 - `board/mediatek/mt6789/sec_names.{c,h}` — SMC function ID name
   decoding in U-Boot, ported from old Loki's 67-entry SiP table
@@ -323,7 +335,13 @@ normal filter was verified with a synthetic ring: `secure`
 shows only NS=0 records, `normal` shows only NS=1 records,
 default shows both, in both rings and in both tools.
 - `include/configs/mt6789.h` — the Loki Firmware menu entry runs
-  `sec toggle; sec status; sec ring 16`.
+  `loki_fw`, which opens the submenu (cmd/loki_fw.c).
+- `cmd/loki_fw.c` — the Loki Firmware submenu: session-only
+  toggles for sec, hyp, init, plus clear/select all, and Back.
+  sec toggles live tracing via the TRACE_CTRL SMC only, never
+  writes para. hyp/init flip RAM flags only (not implemented).
+  Built whether or not CONFIG_LOKI_SEC is set (CMD_LOKI_FW);
+  without sec, the sec entry shows [not built in].
 - `scripts/loki-tools/pack.py` — --sec-cave injects the bl2_ext
   hook into bl2_ext before security patches and cert2, fail-closed
   on opcode mismatch. Verify checks the EL3 hook.
@@ -342,8 +360,10 @@ Note on install: the hook binary is installed by the packer
 unless enabled. The hook being present but dormant is not
 "sec installed" in the user-facing sense. "Sec installed"
 means tracing is enabled and the ring is active, which only
-happens when the user toggles it in the menu (writing the
-para config) and reboots. Nothing is active by default.
+happens when the user enables it persistently with a manual
+write (the runtime binary `loki sec config on`, or `sec on`
+at the prompt) and reboots, or toggles it on in the submenu
+for the current session only. Nothing is active by default.
 
 Note on the `loki_sec` subpartition: the task said sec lives
 in its own subpartition `loki_sec` and U-Boot loads it. That
@@ -385,11 +405,14 @@ so it is not forgotten.
    the hook is installed and answering. If not, the
    bl2_ext install or the BL31 addresses are wrong.
 4. **Does tracing capture the early SMCs?** After the
-   hook is confirmed, enable sec via the menu (which
-   writes the para config), reboot, and run `sec ring`
+   hook is confirmed, enable sec persistently with a manual
+   write (`loki sec config on`, or `sec on` at the U-Boot
+   prompt), reboot, and run `sec ring`
    in U-Boot. The early ring should show the SCP, SPM,
    and modem SMCs. If the early ring is empty, the
-   enable timing or the ring mapping is wrong.
+   enable timing or the ring mapping is wrong. (Toggling
+   sec on in the submenu enables tracing for the current
+   session only; it does not persist across reboot.)
 5. **Does the kernel overwrite the ring?** The DT
    reserved-memory node is supposed to prevent it. This
    needs verification on hardware after implementation.
