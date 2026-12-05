@@ -1,19 +1,19 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * loki/keypad.c — Hardware key reading, no LK calls.
+ * loki/keypad.c — Hardware key reading, via LK detect_key.
  *
- * Reads the MediaTek keypad matrix directly, from the board
- * keypad base in loki/boards/<board>/board.h:
- *   - KPD_MEM1..5, offset 0x04 + (bit / 16) * 4, 16 bits per reg.
- *   - Active-low: 0 = pressed, 1 = released.
- *   - Same layout as drivers/button/button-mtk-keys.c.
+ * One LK call: int detect_key(u16 keycode), non-zero is pressed.
+ * Address is in board.h, LOKI_LK_DETECT_KEY, per LK version.
+ * Keycodes: Vol Down 1, Vol Up 6, Power 2.
  *
- * At HOOK_TARGET_INIT_CALL, stock LK has already run
- * platform_init(). LK uses the keypad itself to decide the
- * boot mode, so the matrix is up and readable. Loki does not
- * init the keypad, and does not touch its clock, debounce,
- * or select registers. If LK did not init it, the read is
- * still safe: a bad read returns not-held, never a hang.
+ * This is essential, like bio_read. At HOOK_TARGET_INIT_CALL the
+ * keypad is not init yet, so a raw KPD_MEM1 read always says
+ * released, no matter how long the key is held. That is what
+ * happened on the first flash: Vol Down held, stub returned
+ * stealth, LK continued and entered factory mode itself.
+ * detect_key is LK's own function. It inits and debounces the
+ * keypad, and it reads the PMIC keys too, so Vol Up and Power
+ * work as well. The old raw matrix reader is deleted.
  *
  * Combination: a bitmask of enum loki_key. Every key in the
  * mask must be held. One key, Vol Down, is the Advan default.
@@ -21,72 +21,44 @@
  * The mask is configurable, in boot_para and in the board
  * default. The reader does not hardcode Vol Down.
  *
- * Debounce: read the matrix twice, with a short busy loop
+ * Debounce: read the combination twice, with a short busy loop
  * between. Both reads must agree that the combination is
  * held. A bouncing key, or a single bad read, does not
  * trigger the menu.
- *
- * PMIC keys (Vol Up and Power on Advan, MT6366 TOPSTATUS):
- * not implemented yet. Reading them needs a pwrap read
- * transaction, and their polarity is unverified on hardware.
- * A combination containing a PMIC key therefore never
- * triggers. That is fail-safe: it boots stealth, instead of
- * triggering the menu on a wrong polarity read.
- * Do not enable PMIC keys until the pwrap read and the
- * polarity are verified on the phone.
  */
+#include <stdint.h>
+
 #include "config.h"
 #include "keypad.h"
 #include "board.h"
 
-static volatile uint16_t *kpd_reg(unsigned int bit)
-{
-	/* LK VA, not phys. See board.h. Same fault as UART. */
-	uintptr_t addr = (uintptr_t)LOKI_BOARD_KEYPAD_BASE +
-			 (uintptr_t)LOKI_LK_VIRT_OFFSET +
-			 LOKI_BOARD_KPD_MEM1_OFS +
-			 (bit / 16) * 4;
-	return (volatile uint16_t *)addr;
-}
-
-static bool matrix_key_held(unsigned int bit)
-{
-	uint16_t val = *kpd_reg(bit);
-	return (val & (1U << (bit % 16))) == 0;
-}
+typedef int (*lk_detect_key_fn)(uint16_t keycode);
 
 static bool key_held_once(uint32_t key_combination)
 {
 	unsigned int key;
 
 	for (key = 0; key < 3; key++) {
-		unsigned int src;
-		unsigned int bit;
+		uint16_t code;
 
 		if (!(key_combination & (1U << key)))
 			continue;
 
 		switch (key) {
 		case LOKI_KEY_VOL_DOWN:
-			src = LOKI_KEY_VOL_DOWN_SRC;
-			bit = LOKI_KEY_VOL_DOWN_BIT;
+			code = 1;
 			break;
 		case LOKI_KEY_VOL_UP:
-			src = LOKI_KEY_VOL_UP_SRC;
-			bit = LOKI_KEY_VOL_UP_BIT;
+			code = 6;
 			break;
 		case LOKI_KEY_POWER:
-			src = LOKI_KEY_POWER_SRC;
-			bit = LOKI_KEY_POWER_BIT;
+			code = 2;
 			break;
 		default:
 			return false;
 		}
 
-		if (src != LOKI_KEY_SRC_MATRIX)
-			return false;
-
-		if (!matrix_key_held(bit))
+		if (((lk_detect_key_fn)(uintptr_t)LOKI_LK_DETECT_KEY)(code) == 0)
 			return false;
 	}
 

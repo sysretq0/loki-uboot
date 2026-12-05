@@ -88,6 +88,18 @@
 
 #define LOKI_LK_BIO_OPEN_BY_LABEL	0xFFFF000050F55D7CULL
 #define LOKI_LK_BIO_READ		0xFFFF000050F55E08ULL
-#define LOKI_LK_BIO_CLOSE		0xFFFF000050F55D0CULL
+#define LOKI_LK_BIO_CLOSE		0xFFFF000050F55D0CUL
+
+/* LK detect_key, int detect_key(u16 keycode), non-zero is pressed.
+ * Keycodes: Vol Down 1, Vol Up 6, Power 2.
+ * Verified in stock lk.img: real function at 0x50F5B940, prologue
+ * stp x29, x30, [sp, #-16]!, indexes a table by keycode, checks
+ * keycodes 0x47, 0x6, 0x3, 0x2. Same address in original Loki and
+ * loki-bootloader board files.
+ * Essential, like bio_read: at HOOK_TARGET_INIT_CALL the keypad
+ * is not init yet, so a raw KPD_MEM1 read always says released.
+ * detect_key is LK's own function, it inits and debounces the
+ * keypad and reads the PMIC keys too. */
+#define LOKI_LK_DETECT_KEY		0xFFFF000050F5B940ULL
 
 #endif
