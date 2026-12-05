@@ -68,7 +68,7 @@
  *     stub cannot do without stock LK. Loading only, never
  *     keys, display, or decisions. Everything else the stub
  *     does itself, in hardware: keypad, UART, framebuffer
- *     from OVL0, watchdog restart, slot from LK get_suffix,
+ *     from OVL0, watchdog restart, slot from the BCB,
  *     current then plain lk, never the other slot.
  * Cave: DEADCODE_MSDC_EMMC, holds ONLY the stub, not Loki.
  * Hook: HOOK_TARGET_INIT_CALL, in bootstrap2().
@@ -99,21 +99,7 @@
  * It does not init or debounce the keypad. There is no keypad
  * init in stock LK at all. Vol Up and Power go through LK's
  * pwrap/PMIC path. */
-
-/* LK get_suffix, const char *get_suffix(void), "_a" or "_b".
- * Verified in stock lk.img: real function at 0x50F14690. It
- * reads the BCB itself, checks the BCAB magic, compares
- * the two slot priorities, and returns the suffix of the
- * higher-priority slot from a table in LK .rodata. Same
- * address in original Loki and loki-bootloader board
- * files. The stub used it in a test build and it worked,
- * which proved the stub's own BCB parser was the problem.
- * The stub now uses the fixed BCB parser, which matches
- * get_suffix's shape: 32 bytes at offset 2048, priority,
- * not the suffix field. get_suffix stays here as the
- * reference for what stock LK does. */
 #define LOKI_LK_DETECT_KEY		0xFFFF000050F5B940UL
-#define LOKI_LK_GET_SUFFIX		0xFFFF000050F14690UL
 
 /* detect_key keycodes, per device, NOT portable.
  * Advan: Vol Down 1, Vol Up 6, Power 2.

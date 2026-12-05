@@ -149,10 +149,9 @@ static uint32_t stub_crc32(const uint8_t *data, uint32_t len)
 }
 
 /* The active slot, the way stock LK does it: by priority,
- * not by the suffix field. Stock LK's own get_suffix()
- * reads 32 bytes at BCB offset 2048, checks the BCAB
- * magic, and returns the suffix of the slot with the
- * higher priority. The expdb says it plainly:
+ * not by the suffix field. Stock LK reads 32 bytes at BCB
+ * offset 2048, checks the BCAB magic, and picks the slot
+ * with the higher priority. The expdb says it plainly:
  * "boot_ctrl magic number is match, compare priority
  * 15, 7". The suffix field at offset 2048 is only a
  * label; the priority decides. This parser matches
@@ -160,7 +159,7 @@ static uint32_t stub_crc32(const uint8_t *data, uint32_t len)
  *
  * The old parser failed because it read 4096 bytes at
  * offset 0 into a 4096-byte stack buffer, and read the
- * suffix field. get_suffix reads 32 bytes at offset
+ * suffix field. Stock LK reads 32 bytes at offset
  * 2048 into a small buffer. That is the difference.
  * The old parser is in git history (64d176639eb). */
 static int loki_stub_read_bcb_slot(char *suffix_out)
