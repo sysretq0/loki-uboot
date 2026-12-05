@@ -64,6 +64,31 @@ static int button_kbd_start(struct udevice *dev)
 	priv->button_size = i;
 	priv->old_state = calloc(i, sizeof(int));
 
+	/*
+	 * Record the current state of each button as the
+	 * baseline, so a key already held when U-Boot
+	 * starts is not reported as a new press. The stub
+	 * holds Vol Down to get here; without this, the
+	 * first poll sees 0 -> 1 and reports a press,
+	 * and autoboot aborts to the prompt instead of
+	 * showing the menu. Only a change after startup
+	 * counts as input.
+	 */
+	i = 0;
+	uclass_id_foreach_dev(UCLASS_BUTTON, button_gpio_devp, uc) {
+		struct button_uc_plat *uc_plat = dev_get_uclass_plat(button_gpio_devp);
+		u32 code;
+
+		if (!uc_plat->label)
+			continue;
+		code = button_get_code(button_gpio_devp);
+		if (!code)
+			continue;
+		if (i < priv->button_size)
+			priv->old_state[i] = button_get_state(button_gpio_devp);
+		i++;
+	}
+
 	return 0;
 }
 
