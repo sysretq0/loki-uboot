@@ -58,24 +58,27 @@
 	"ramdisk_addr_r=0x6b000000\0" \
 	"menucmd=bootmenu -1\0" \
 	"bootmenu_0=Boot Android=" \
-		"bootmeth order android script extlinux; " \
+		"bootmeth order android; " \
 		"bootflow scan -lb; pause; run menucmd\0" \
-	"bootmenu_1=Boot UEFI=" \
+	"bootmenu_1=Boot Mainline=" \
+		"bootmeth order script extlinux; " \
+		"bootflow scan -lb; pause; run menucmd\0" \
+	"bootmenu_2=Boot UEFI=" \
 		"bootmeth order efi efi_mgr; " \
 		"bootflow scan -lb; pause; run menucmd\0" \
-	"bootmenu_2=USB Fastboot Mode=" \
+	"bootmenu_3=Loki Firmware=" \
+		"echo Loki firmware (sec/hyp/init) is not built yet; " \
+		"pause; run menucmd\0" \
+	"bootmenu_4=USB Fastboot Mode=" \
 		"echo Starting USB Fastboot (scsi 2)...; " \
 		"fastboot usb 0; pause; run menucmd\0" \
-	"bootmenu_3=USB Serial Console=" \
+	"bootmenu_5=USB Serial Console=" \
 		"setenv stdin serial,button-kbd,usbacm; " \
 		"setenv stdout serial,vidconsole,usbacm; " \
 		"setenv stderr serial,vidconsole,usbacm; " \
 		"echo USB CDC-ACM console active (run menucmd to return)\0" \
-	"bootmenu_4=Reboot=reset\0" \
-	"bootmenu_5=Power Off=poweroff\0" \
-	"bootmenu_6=Loki Firmware=" \
-		"echo Loki firmware (sec/hyp/init) is not built yet; " \
-		"pause; run menucmd\0" \
+	"bootmenu_6=Reboot=reset\0" \
+	"bootmenu_7=Power Off=poweroff\0" \
 	"bootmenu_delay=-1\0"
 
 #endif /* __MT6789_H */

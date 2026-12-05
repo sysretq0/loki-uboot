@@ -21,8 +21,8 @@ The hook does not decide. Loki decides. The hook only loads Loki.
   U-Boot starts, and its own boot menu is the menu.
   There is no separate Loki menu. Do not add a Loki TUI.
   U-Boot menu, in `include/configs/mt6789.h`: `bootmenu -1`,
-  Boot Android, Boot UEFI, USB Fastboot, USB Serial
-  Console, Reboot, Power Off, Loki Firmware.
+  Boot Android, Boot Mainline, Boot UEFI, Loki Firmware,
+  USB Fastboot, USB Serial Console, Reboot, Power Off.
 
 ## Alternative, earlier hook
 

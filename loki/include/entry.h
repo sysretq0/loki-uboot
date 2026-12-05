@@ -12,8 +12,9 @@
  *   LOKI_ENTER_UBOOT (1): enter U-Boot. Do not return to LK.
  *     U-Boot starts, and its own boot menu is the menu.
  *     See include/configs/mt6789.h: BOOTCOMMAND="run menucmd",
- *     bootmenu -1, with Boot Android, Boot UEFI,
- *     USB Fastboot, USB Serial Console, Reboot, Power Off, Loki Firmware.
+ *     bootmenu -1, with Boot Android, Boot Mainline,
+ *     Boot UEFI, Loki Firmware, USB Fastboot, USB Serial
+ *     Console, Reboot, Power Off.
  *
  * There is no separate Loki menu. The menu is U-Boot itself.
  * Do not add a Loki TUI. If U-Boot is entered, its bootmenu
