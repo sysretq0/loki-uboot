@@ -17,9 +17,13 @@
 # Loki-U-Boot v1, ported:
 #   - No sec/hyp/runtime, no firmware. No separate loki/sec/hyp builds.
 #   - No patch series. Board support is direct in this tree.
-#   - One build: U-Boot itself, which IS the loki subpartition.
-#   - Pack: scripts/loki-tools/pack.py, --uboot build/u-boot.bin.
-#     Hook patching is not implemented yet, see pack.py.
+#   - Two builds: U-Boot itself, which IS the loki subpartition,
+#     and the loader stub, loki/stub, which loads it from the cave.
+#     build.sh builds both, in that order. Pack without the stub
+#     would produce a container that never enters U-Boot, so
+#     pack fails closed if build/loki-stub.bin is missing.
+#   - Pack: scripts/loki-tools/pack.py, --uboot build/u-boot.bin
+#     --stub build/loki-stub.bin, hook patch, verify.
 #
 # Usage:
 #   ./scripts/build.sh              # defconfig + build u-boot.bin
@@ -79,6 +83,9 @@ make -C "$REPO" O="$OUT" mt6789_advan_x1_defconfig
 echo "== Building u-boot.bin (-j$JOBS) =="
 make -C "$REPO" O="$OUT" -j"$JOBS"
 
+echo "== Building loader stub =="
+make -C "$REPO/loki/stub" CROSS_COMPILE="$CROSS_COMPILE" BUILD_DIR="$OUT"
+
 UBOOT_BIN="$OUT/u-boot.bin"
 SIZE=$(wc -c < "$UBOOT_BIN")
 echo "== Built $UBOOT_BIN ($SIZE bytes) =="
@@ -96,10 +103,14 @@ STOCK="${STOCK:-}"
     echo "FATAL: pack/verify needs STOCK=<path/to/lk.img>" >&2
     exit 2
 }
+[ -f "$OUT/loki-stub.bin" ] || {
+    echo "FATAL: $OUT/loki-stub.bin is missing. The stub must be built before pack." >&2
+    exit 1
+}
 PACKED="$OUT/lk_loki.img"
 echo "== Packing $PACKED =="
 python3 "$REPO/scripts/loki-tools/pack.py" --board "$BOARD" \
-    --stock "$STOCK" --out "$PACKED" --uboot "$UBOOT_BIN"
+    --stock "$STOCK" --out "$PACKED" --uboot "$UBOOT_BIN" --stub "$OUT/loki-stub.bin"
 
 if [ "$MODE" = "verify" ]; then
     echo "== Verifying $PACKED =="

@@ -19,7 +19,24 @@ CC := $(CROSS_COMPILE)gcc
 LD := $(CROSS_COMPILE)ld
 OBJCOPY := $(CROSS_COMPILE)objcopy
 
+# Flags, compared with loki-bootloader payload/loki and payload/sec:
+#   -ffreestanding -fno-builtin -fno-pie -fno-pic -Os: same.
+#   -mgeneral-regs-only -mstrict-align: same, no FP/SIMD, no
+#     unaligned access. Without -mgeneral-regs-only the compiler
+#     can emit FP/SIMD the LK context does not save, and without
+#     -mstrict-align it can emit unaligned loads that fault.
+#   -fno-stack-protector -fno-common: from loki-bootloader.
+#     Without them the compiler can emit __stack_chk_fail calls
+#     and COMMON symbols that do not exist in the cave.
+#   -fno-jump-tables -fomit-frame-pointer: from loki-bootloader
+#     sec, no jump tables in RX cave, no frame pointer.
+#   No -mcpu: generic armv8-a, so the same stub code ports to
+#     another Cortex-A core. -mcpu=cortex-a76 would emit A76
+#     instructions that brick on a different core.
+#   No -fpie, ever: PIE uses a GOT, it will not run at the
+#     cave address. That is the flag that bricks.
 CFLAGS := -nostdlib -ffreestanding -fno-builtin -fno-pie -fno-pic -Os \
+	  -fno-stack-protector -fno-common -fno-jump-tables -fomit-frame-pointer \
 	  -fno-unwind-tables -fno-asynchronous-unwind-tables \
 	  -Wall -Wextra -Werror -mgeneral-regs-only -mstrict-align \
 	  -ffunction-sections -fdata-sections \
@@ -42,7 +59,7 @@ $(BUILD_DIR)/stub/%.o: %.S stub.h
 	$(CC) $(CFLAGS) -D__ASSEMBLY__ -c $< -o $@
 
 $(BUILD_DIR)/loki-stub.elf: $(OBJS) stub.ld
-	$(LD) -T stub.ld --gc-sections -o $@ $(OBJS)
+	$(LD) -T stub.ld --gc-sections -z max-page-size=4096 -o $@ $(OBJS)
 
 $(BUILD_DIR)/loki-stub.bin: $(BUILD_DIR)/loki-stub.elf
 	$(OBJCOPY) -O binary $< $@
