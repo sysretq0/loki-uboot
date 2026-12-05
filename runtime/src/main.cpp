@@ -16,6 +16,9 @@
 #include <cstring>
 #include <string>
 
+#include "loki_rt/common.hpp"
+#include "loki_rt/sec.hpp"
+
 namespace {
 
 constexpr const char* kVersion = "1.0.0";
@@ -38,42 +41,6 @@ void print_top_help() {
         "\n"
         "Run `loki sec` for the sec subsystem help.\n",
         kVersion);
-}
-
-void print_sec_help() {
-    std::printf(
-        "Usage: loki sec <command> [ARGS]\n"
-        "\n"
-        "Loki sec (EL3) subsystem — SMC tracer status, persistent\n"
-        "config, and SMC ring dumps.\n"
-        "\n"
-        "Commands:\n"
-        "  status              Show hook state, tracing state, ring counts,\n"
-        "                      and persistent config\n"
-        "  config show         Show the persistent sec config in `para`\n"
-        "  config on           Enable sec persistently (writes `para`)\n"
-        "  config off          Disable sec persistently (writes `para`)\n"
-        "  smc dump [secure|normal] [--tail N] [--all] [--follow|-f]\n"
-        "                      Dump the SMC ring: early ring (all records)\n"
-        "                      then the continuous ring (last N, default 16).\n"
-        "                      secure = normal-world flag clear only;\n"
-        "                      normal = normal-world flag set only.\n"
-        "                      --follow streams new records until Ctrl+C.\n"
-        "  smc dump --file <PATH> [--tail N] [--all] [secure|normal]\n"
-        "                      Dump a saved ring file instead of /dev/mem\n"
-        "  smc save <FILE>     Save the live ring (both rings, 512 KiB)\n"
-        "                      to a file, for reading on Android without\n"
-        "                      /dev/mem\n"
-        "\n"
-        "Global options (before the command): --dev, --ring-phys, --cntfrq.\n"
-        "\n"
-        "Notes:\n"
-        "  - The ring is 512 KiB at 0xBFF40000: 64 KiB early (frozen)\n"
-        "    + 448 KiB continuous (circular). Each record is 64 bytes.\n"
-        "  - Sec tracing is for timing: when SMCs happen, in what order.\n"
-        "  - Android has no /dev/mem. Save the ring on mainline first\n"
-        "    (`loki sec smc save`), copy the file to Android, then\n"
-        "    `loki sec smc dump --file <PATH>`.\n");
 }
 
 }  // namespace
@@ -128,11 +95,6 @@ int main(int argc, char** argv) {
         }
         break;
     }
-    (void)dev;
-    (void)has_ring_phys;
-    (void)ring_phys;
-    (void)cntfrq;
-
     if (idx >= argc) {
         print_top_help();
         return 0;
@@ -140,13 +102,12 @@ int main(int argc, char** argv) {
 
     std::string cmd = argv[idx];
     if (cmd == "sec") {
-        if (idx + 1 >= argc) {
-            print_sec_help();
-            return 0;
-        }
-        std::fprintf(stderr, "[!] sec subcommands are not implemented yet\n");
-        print_sec_help();
-        return 1;
+        loki::RuntimeOpts opts;
+        opts.dev = dev;
+        opts.has_ring_phys = has_ring_phys;
+        opts.ring_phys = has_ring_phys ? ring_phys : loki::kRingPhys;
+        opts.cntfrq = cntfrq;
+        return loki::sec_main(argc - idx - 1, argv + idx + 1, opts);
     }
 
     std::fprintf(stderr, "[!] Unknown command: %s\n\n", cmd.c_str());
