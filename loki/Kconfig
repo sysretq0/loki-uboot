@@ -27,9 +27,14 @@ config LOKI_HOOK
 	string "Loki stock LK hook site"
 	default "HOOK_TARGET_INIT_CALL"
 	help
-	  Default v1 hook, in bootstrap2(), after platform_init(),
-	  before apps_init(). Alternative: HOOK_BL2_EXT_STAGING,
-	  earlier, in bl2_ext, before stock LK is loaded.
+	  v1 only: HOOK_TARGET_INIT_CALL, in bootstrap2(),
+	  after platform_init(), before apps_init().
+	  U-Boot runs after LK. LK has already init display,
+	  backlight, PMIC, UFS, and keypad. U-Boot relies on
+	  that in v1. HOOK_BL2_EXT_STAGING, earlier, in bl2_ext,
+	  before stock LK is loaded, is not v1. Do not use it
+	  in v1. It runs with almost nothing up, and a wrong
+	  hook there breaks the whole handoff.
 
 config LOKI_PAYLOAD_NAME
 	string "Loki chainload payload name"
