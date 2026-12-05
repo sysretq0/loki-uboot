@@ -829,3 +829,8 @@ source "lib/Kconfig"
 source "test/Kconfig"
 
 source "tools/Kconfig"
+
+# Loki: the fork's own options (sec, hook, mode). Sourced here so
+# CONFIG_LOKI_* take effect; loki/Kconfig was previously not
+# sourced, so its options were dead documentation.
+source "loki/Kconfig"

@@ -45,4 +45,27 @@ config LOKI_PAYLOAD_NAME
 	  so there is no separate payload to chainload from a
 	  Loki menu. U-Boot's own bootmenu chooses what to boot.
 
+config LOKI_SEC
+	bool "Loki sec — EL3 hook and SMC tracer"
+	default y
+	help
+	  Build and install Loki sec, the EL3 BL31 hook and SMC
+	  tracer. When enabled, the hook is built, bl2_ext
+	  installs it when it loads BL31, U-Boot gains the sec
+	  client and the sec command, and the Loki Firmware menu
+	  entry toggles it.
+
+	  When disabled, no sec code is built at all: no EL3
+	  hook, no bl2_ext patcher, no U-Boot sec client, no sec
+	  command, and no SMC ring reservation. The packed image
+	  then has no Loki firmware running in EL3, and boots
+	  exactly as stock, except for the stub's intercept
+	  check. This is the compile-time gate for sec. The
+	  `para` config only controls tracing at runtime, and
+	  only takes effect when sec was built in.
+
+	  Default y, because sec is the tool that makes firmware
+	  loading debuggable. Set it to n to build an image
+	  without sec.
+
 endmenu
