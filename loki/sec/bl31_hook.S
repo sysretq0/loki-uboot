@@ -109,7 +109,11 @@ loki_el3_ctrl_trampoline:
 	mov	x4, x19
 	mov	x5, x7
 	bl	loki_el3_ctrl_dispatch
-	mov	x0, x19
+	/* Return out[0..3] in x0..x3 (standard SMCCC). The out array at
+	 * x19 is also filled in, in case BL31 reads the return values
+	 * from the handler context instead of x0..x3. */
+	ldp	x0, x1, [x19, #0]
+	ldp	x2, x3, [x19, #16]
 	ldp	x19, xzr, [sp, #16]
 	ldp	x29, x30, [sp], #32
 	ret
