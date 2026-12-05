@@ -26,9 +26,8 @@ namespace loki {
 namespace {
 
 std::string errno_str(int e) {
-    char buf[128];
-    if (::strerror_r(e, buf, sizeof(buf)) == 0)
-        return std::string(buf);
+    const char* msg = std::strerror(e);
+    if (msg != nullptr) return std::string(msg);
     return "errno " + std::to_string(e);
 }
 
