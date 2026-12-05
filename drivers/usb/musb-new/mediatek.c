@@ -123,12 +123,17 @@ static int mtk_musb_init(struct musb *musb)
 
 	if (generic_phy_valid(&glue->phy)) {
 		ret = generic_phy_init(&glue->phy);
-		if (ret)
+		if (ret) {
+			clk_disable_bulk(&glue->clks);
 			return ret;
+		}
 
 		ret = generic_phy_power_on(&glue->phy);
-		if (ret)
+		if (ret) {
+			generic_phy_exit(&glue->phy);
+			clk_disable_bulk(&glue->clks);
 			return ret;
+		}
 
 		glue->enabled = true;
 	}
@@ -221,8 +226,10 @@ static int mtk_musb_probe(struct udevice *dev)
 		priv->desc_before_addr = true;
 		pdata.mode = MUSB_HOST;
 		host->host = musb_init_controller(&pdata, &glue->dev, base);
-		if (!host->host)
+		if (!host->host) {
+			clk_release_bulk(&glue->clks);
 			return -EIO;
+		}
 
 		ret = musb_lowlevel_init(host);
 		if (ret)
@@ -230,8 +237,10 @@ static int mtk_musb_probe(struct udevice *dev)
 	} else {
 		pdata.mode = MUSB_PERIPHERAL;
 		host->host = musb_register(&pdata, &glue->dev, base);
-		if (!host->host)
+		if (!host->host) {
+			clk_release_bulk(&glue->clks);
 			return -EIO;
+		}
 	}
 
 	return 0;
