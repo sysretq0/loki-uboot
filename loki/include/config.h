@@ -28,8 +28,8 @@ struct loki_config {
 };
 
 /*
- * Load config from boot_para. On missing, corrupt, or bad CRC,
- * return the default: stealth, Vol Down, all layers off.
+ * Load config. Today it returns the compile-time defaults:
+ * stealth, Vol Down, all layers off. No boot_para is read.
  * Never fail. Never stop boot.
  */
 struct loki_config loki_config_load(void);

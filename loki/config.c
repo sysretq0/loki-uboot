@@ -1,23 +1,22 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * loki/config.c — boot_para config, default stealth, failure non-fatal.
+ * loki/config.c — compile-time config, default stealth.
  *
- * boot_para is the main configurable: which is active.
- * Details live in the boot_linux vfat image, not here.
+ * Config is compiled in, not read at runtime. No boot_para
+ * is read. No boot_para parser exists.
  *
- * Default, until the boot_para parser lands:
+ * Default:
  *   mode: stealth
  *   key_combination: board default, Advan Vol Down only.
  *     LOKI_BOARD_DEFAULT_KEY_COMBINATION, in board.h.
  *     A different board, or a different combination, changes
- *     only that define, or the boot_para value. The entry and
- *     the keypad reader do not hardcode Vol Down.
+ *     only that define. The entry and the keypad reader do
+ *     not hardcode Vol Down.
  *   layers: all off. v1 has no sec, hyp, or init.
  *
- * This file is a stub for the first test. It returns the default
- * config, always. The real boot_para parser goes here later, in
- * the same file, with CRC32, and the same default on any failure.
- * The entry must not change when the parser lands. That is the point.
+ * This file returns the defaults, always. If a runtime config
+ * source is added later, it goes here, and the entry must not
+ * change. That is the point.
  */
 #include "config.h"
 #include "board.h"
@@ -32,7 +31,6 @@ struct loki_config loki_config_load(void)
 	cfg.hyp_on = false;
 	cfg.init_on = false;
 
-	/* TODO: parse boot_para, CRC32, fall back to this default
-	 * on missing, corrupt, or bad CRC. */
+	/* No runtime config source exists yet. Defaults only. */
 	return cfg;
 }

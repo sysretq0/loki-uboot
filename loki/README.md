@@ -11,8 +11,12 @@ Advan X1 board support is written directly in this tree, in
 The details for that board support come from `advan-x1-uboot`,
 which already covers them pretty much right. See `docs/loki-advan.md`.
 
-No cave inside stock LK. No calling stock LK functions by address.
-No JSON board file with stock LK symbols.
+The loader stub lives in a dead-code cave inside stock LK.
+It calls stock LK only for what cannot be done without it:
+`bio_open_by_label`, `bio_read`, `bio_close` to load the
+payload, and `detect_key` to read the keys. Those addresses
+live only in the board files, `loki/boards/aarch64/<board>/`,
+never in generic code.
 
 ## v1
 
@@ -38,21 +42,21 @@ Default hook, v1:
   in stock LK `bootstrap2()`, after `platform_init()`,
   before `apps_init()`. Display, backlight, PMIC up, UFS online.
 
-The hook does not decide. It loads Loki and calls `loki_entry()`.
+The hook does not decide. It calls `loki_entry()`, and only
+after the intercept trigger fired does it load the payload.
 Loki decides, and only Loki.
 
 `loki_entry()` in `loki/entry.c`:
-1. Read the configured key combination, from hardware, not from LK.
-   Advan X1: Vol Down only, by default. The combination is a
-   bitmask, in `loki/config.c` and in `board.h`. It can be
+1. Check the configured key combination, with LK `detect_key`,
+   once. Advan X1: Vol Down only, by default. The combination
+   is a bitmask, compile-time config in `board.h`. It can be
    Vol Down, Vol Down + Vol Up, Vol Down + Power, or any other
    combination of Vol Up, Vol Down, and Power. Every key in the
    mask must be held.
-2. Vol Down is a matrix key, `KPD_MEM1` bit 0, active-low.
-   Vol Up and Power are PMIC keys on Advan, and are not
-   implemented yet. A combination containing them never
-   triggers, by design, until the pwrap read and the polarity
-   are verified on hardware. See `loki/keypad.c`.
+2. Keys are read with LK `detect_key`. It turns the keypad on,
+   debounces, and reads the PMIC keys too. A raw matrix read
+   does not turn the controller on, so it can miss a held key.
+   See `loki/keypad.c`.
 3. The decision is logged on UART0. No key: "loki: stealth".
    Key held: "loki: key held, intercept".
 4. No key: return 0. Stock LK continues, Android boots.
@@ -93,12 +97,16 @@ as `lk`, then in stealth it has to load and run a whole second LK,
 
 Nothing active by default. Default is plain stealth boot.
 
-- `boot_para`: which is active. Mode, key combination, which layers
-  are on/off. Small, CRC-checked, read first. Fail to plain stealth
-  on missing or corrupt.
-- `boot_linux` vfat image: the details. U-Boot env stored in the image
-  itself, parsed at boot time. Ramdisk / CPIO compatible: should,
-  not must. Failure is non-fatal.
+Config is compile-time. Mode, key combination, and which
+layers are on/off are compiled in, in `board.h` and
+`loki/config.c`. Nothing is read at runtime. `boot_para`
+does not store the key combination, and no `boot_para`
+parser exists. Do not write that it does.
+
+`boot_linux` vfat image: the details, planned, not built.
+U-Boot env stored in the image itself, parsed at boot time.
+Ramdisk / CPIO compatible: should, not must. Failure is
+non-fatal.
 
 See `docs/loki-plan.md` and `docs/loki-specs.md` for the full plan
 and specs, once those are added to this tree.
