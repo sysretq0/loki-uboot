@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0+
 # Install the repo's git hooks, from scripts/githooks/.
 # Run once per clone:
 #   ./scripts/setup-githooks.sh

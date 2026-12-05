@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0+
 # commit-msg hook: append Signed-off-by if missing.
 #
 # Installed by scripts/setup-githooks.sh, which sets
