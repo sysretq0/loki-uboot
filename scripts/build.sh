@@ -86,6 +86,9 @@ make -C "$REPO" O="$OUT" -j"$JOBS"
 echo "== Building loader stub =="
 make -C "$REPO/loki/stub" CROSS_COMPILE="$CROSS_COMPILE" BUILD_DIR="$OUT"
 
+echo "== Building EL3 sec hook =="
+make -C "$REPO/loki/sec" CROSS_COMPILE="$CROSS_COMPILE" BUILD_DIR="$OUT/sec"
+
 UBOOT_BIN="$OUT/u-boot.bin"
 SIZE=$(wc -c < "$UBOOT_BIN")
 echo "== Built $UBOOT_BIN ($SIZE bytes) =="
@@ -107,10 +110,15 @@ STOCK="${STOCK:-}"
     echo "FATAL: $OUT/loki-stub.bin is missing. The stub must be built before pack." >&2
     exit 1
 }
+[ -f "$OUT/sec/bl2_ext_cave.bin" ] || {
+    echo "FATAL: $OUT/sec/bl2_ext_cave.bin is missing. The sec hook must be built before pack." >&2
+    exit 1
+}
 PACKED="$OUT/lk_loki.img"
 echo "== Packing $PACKED =="
 python3 "$REPO/scripts/loki-tools/pack.py" --board "$BOARD" \
-    --stock "$STOCK" --out "$PACKED" --uboot "$UBOOT_BIN" --stub "$OUT/loki-stub.bin"
+    --stock "$STOCK" --out "$PACKED" --uboot "$UBOOT_BIN" --stub "$OUT/loki-stub.bin" \
+    --sec-cave "$OUT/sec/bl2_ext_cave.bin"
 
 if [ "$MODE" = "verify" ]; then
     echo "== Verifying $PACKED =="

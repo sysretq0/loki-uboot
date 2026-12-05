@@ -56,7 +56,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cert2
 import mkimg
 import patches
-from arch_enc import encode_hook_call
+from arch_enc import encode_bl, encode_hook_call
 from mkimg import Container, MkimgError, Subpartition
 
 # Hook, v1: HOOK_TARGET_INIT_CALL, caller in bootstrap2(),
@@ -76,6 +76,57 @@ def hook_values(data):
             parse_int(hook["stock_target_va"]),
             parse_int(hook["cave_va"]),
             int(hook["cave_size"]))
+
+
+def el3_values(data):
+    el3 = data.get("el3") or {}
+    for k in ("cave_offset", "cave_size_bytes", "hook_offset",
+              "stock_target_offset"):
+        if k not in el3:
+            raise PackError("board.json is missing el3.%s; "
+                            "a board must port its bl2_ext EL3 facts" % k)
+    return (parse_int(el3["cave_offset"]),
+            int(el3["cave_size_bytes"]),
+            parse_int(el3["hook_offset"]),
+            parse_int(el3["stock_target_offset"]))
+
+
+def inject_bl2_ext_hook(stock, cave_raw, data):
+    """Inject the EL3 cave patcher into bl2_ext and patch hook -> cave.
+
+    The cave binary (bl2_ext_cave.bin) is the bl2_ext hook with the
+    BL31 hook blob embedded. bl2_ext runs it when it loads BL31, and
+    it patches BL31 in memory before BL31 starts. Fail-closed: the
+    stock opcode at the hook offset must be a BL to the stock target,
+    and the cave binary must fit the cave budget.
+    """
+    cave_off, cave_budget, hook_off, stock_target_off = el3_values(data)
+    bl2_sp = stock.find_subpartition("bl2_ext")
+    if bl2_sp is None:
+        raise PackError("bl2_ext hook needs a stock 'bl2_ext' subpartition")
+    if not cave_raw or len(cave_raw) > cave_budget:
+        raise PackError("bl2_ext cave size %d outside budget 1..%d"
+                        % (len(cave_raw), cave_budget))
+    if cave_off < 0 or cave_off + len(cave_raw) > len(bl2_sp.data):
+        raise PackError(
+            "bl2_ext cave [0x%x..0x%x) outside 'bl2_ext' size 0x%x"
+            % (cave_off, cave_off + len(cave_raw), len(bl2_sp.data)))
+    if hook_off < 0 or hook_off + 4 > len(bl2_sp.data):
+        raise PackError("bl2_ext hook_off 0x%x outside 'bl2_ext'" % hook_off)
+    expected_orig = encode_bl(hook_off, stock_target_off)
+    actual_orig = bytes(bl2_sp.data[hook_off:hook_off + 4])
+    if actual_orig != expected_orig:
+        raise PackError(
+            "stock 'bl2_ext' opcode mismatch at 0x%x: expected %s, got %s; "
+            "refusing to patch"
+            % (hook_off, expected_orig.hex(), actual_orig.hex()))
+    buf = bytearray(bl2_sp.data)
+    buf[cave_off:cave_off + len(cave_raw)] = cave_raw
+    buf[hook_off:hook_off + 4] = encode_bl(hook_off, cave_off)
+    bl2_sp.data = bytes(buf)
+    print("pack.py: bl2_ext EL3 hook injected into cave (%d bytes), "
+          "hook 0x%x patched to cave 0x%x"
+          % (len(cave_raw), hook_off, cave_off))
 
 
 def apply_cert_config(cert_mode, allow_no_cert, subpartitions):
@@ -138,7 +189,8 @@ def make_loki_subpart(raw_payload, build_id, maddr=0):
 
 
 def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
-         allow_no_cert=False, allow_no_patches=False, stub_path=None):
+         allow_no_cert=False, allow_no_patches=False, stub_path=None,
+         sec_cave_path=None):
     data = load_board(board)
     container_size = parse_int(data["container_size"])
 
@@ -166,6 +218,13 @@ def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
         if len(stub_raw) > cave_size:
             raise PackError("loki-stub.bin is %d bytes, over cave size %d"
                             % (len(stub_raw), cave_size))
+
+    sec_cave_raw = b""
+    if sec_cave_path:
+        with open(sec_cave_path, "rb") as f:
+            sec_cave_raw = f.read()
+        if not sec_cave_raw:
+            raise PackError("bl2_ext cave binary is empty: %s" % sec_cave_path)
 
     stock = Container.parse(stock_raw)
     if stock.has("loki"):
@@ -201,6 +260,17 @@ def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
         print("pack.py: WARNING: no --stub given, hook NOT patched. "
               "This container will not enter U-Boot.")
 
+    # EL3 hook, via bl2_ext. Inject the bl2_ext cave patcher into the
+    # bl2_ext subpartition, so bl2_ext installs the BL31 hook when it
+    # loads BL31. This runs BEFORE security patches and cert2, so cert2
+    # is computed from the final bl2_ext, with the hook in it.
+    # The hook is present but dormant unless tracing is enabled via
+    # the persistent sec config. Nothing is active by default.
+    if sec_cave_raw:
+        inject_bl2_ext_hook(stock, sec_cave_raw, data)
+    else:
+        print("pack.py: no --sec-cave given, EL3 hook NOT installed. "
+              "The sec command will report the hook as not present.")
 
     # Security patches first, on stock subpartitions only, fail closed
     # on count mismatch. Then cert2, on stock subpartitions only
@@ -320,6 +390,25 @@ def verify(board, path):
     print("verify: hook OK (bl 0x%X -> cave 0x%X, stub present)"
           % (hook_caller, hook_cave))
 
+    # EL3 hook check: bl2_ext must branch to the cave at the hook
+    # offset, and the cave must start with the bl2_ext hook entry
+    # (`stp x29, x30, [sp, #-32]!`, opcode 0xa9be7bfd). If the image
+    # was packed without --sec-cave, this is a warning, not an error.
+    bl2_sp = cont.find_subpartition("bl2_ext")
+    if bl2_sp is not None:
+        cave_off, _cave_budget, hook_off, _stock = el3_values(data)
+        patched_bl = encode_bl(hook_off, cave_off)
+        if bl2_sp.data[hook_off:hook_off + 4] == patched_bl:
+            cave = bl2_sp.data[cave_off:cave_off + 4]
+            if cave == bytes.fromhex("fd7bbea9"):
+                print("verify: EL3 hook OK (bl2_ext bl 0x%x -> cave 0x%x, "
+                      "hook present)" % (hook_off, cave_off))
+            else:
+                print("verify: WARNING: bl2_ext hook patched but cave does "
+                      "not start with the hook entry (got %s)" % cave.hex())
+        else:
+            print("verify: EL3 hook not installed (bl2_ext not patched)")
+
     print("verify: %s OK (subpartition, build_id sha256 %s, u-boot %d bytes)"
           % (board, build_id.hex(), pay_sz))
     return True
@@ -332,6 +421,7 @@ def main(argv=None):
     ap.add_argument("--out", help="output container path")
     ap.add_argument("--uboot", help="u-boot.bin to pack as the 'loki' subpartition")
     ap.add_argument("--stub", help="loki-stub.bin to inject into the LK cave")
+    ap.add_argument("--sec-cave", help="bl2_ext_cave.bin to inject into bl2_ext (EL3 hook)")
     ap.add_argument("--verify", metavar="FILE", help="verify a packed container")
     ap.add_argument("--strict-sha", action="store_true",
                     help="verify stock SHA-256 matches board.json")
@@ -351,7 +441,8 @@ def main(argv=None):
              strict_sha=args.strict_sha,
              allow_no_cert=args.allow_no_cert,
              allow_no_patches=args.allow_no_patches,
-             stub_path=args.stub)
+             stub_path=args.stub,
+             sec_cave_path=args.sec_cave)
         return 0
     except (PackError, MkimgError, patches.PatchVerificationError,
             cert2.Cert2VerificationError) as e:

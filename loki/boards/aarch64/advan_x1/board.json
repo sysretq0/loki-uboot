@@ -138,5 +138,12 @@
   },
   "soc": "mt6789",
   "status": "scaffold",
-  "stock_lk_sha256": "a11516b640cfdadfc616dcca9db0160ad72dd473a035830b08ed5802883ae834"
+  "stock_lk_sha256": "a11516b640cfdadfc616dcca9db0160ad72dd473a035830b08ed5802883ae834",
+  "el3": {
+    "note": "BL31 Stage-1 hook, installed by bl2_ext at BL31 load time. Cave and hook offsets inherited from old Loki, hook point verified against stock lk.img (BL at 0x66c0 -> 0x436c4). The cave is dead eMMC MSDC code; see docs/loki-sec-design.md for the caveat.",
+    "cave_offset": "0x16800",
+    "cave_size_bytes": 5888,
+    "hook_offset": "0x66c0",
+    "stock_target_offset": "0x436c4"
+  }
 }
