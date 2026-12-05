@@ -11,7 +11,7 @@
  * Addresses, Advan X1, from the board file, board.h:
  *   cave VA        0xFFFF000050F1F240, size 27,552
  *   hook caller    0xFFFF000050F04A2C, stock target 0xFFFF000050F46378
- *   subpart offset 0x210000, in the lk_a / lk_b / lk partition
+ *   subpart `loki`, found by walking the mkimg container by name
  *   chainload phys 0x60000000, PT_L1 phys 0x601F0000
  *   framebuffer    0xFE007000, 1080x2460, stride 4352
  */
@@ -24,7 +24,6 @@
 #define LOKI_STUB_CAVE_ADDR		LOKI_BOARD_CAVE_ADDR
 #define LOKI_STUB_CAVE_SIZE		LOKI_BOARD_CAVE_SIZE
 
-#define LOKI_SUBPART_OFFSET		LOKI_BOARD_SUBPART_OFFSET
 #define LOKI_CHAINLOAD_PHYS_BASE	LOKI_BOARD_CHAINLOAD_PHYS_BASE
 #define LOKI_PT_L1_PHYS		LOKI_BOARD_PT_L1_PHYS
 /* RAM limit for the payload: PT_L1 starts at 0x601F0000. */

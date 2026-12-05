@@ -8,14 +8,12 @@
  * Advan: Vol Down 1, Vol Up 6, Power 2. They are not
  * portable: Infinix X689B is Vol Up 0, Power 8.
  *
- * This is essential, like bio_read. At HOOK_TARGET_INIT_CALL the
- * keypad is not init yet, so a raw KPD_MEM1 read always says
- * released, no matter how long the key is held. That is what
- * happened on the first flash: Vol Down held, stub returned
- * stealth, LK continued and entered factory mode itself.
- * detect_key is LK's own function. It inits and debounces the
- * keypad, and it reads the PMIC keys too, so Vol Up and Power
- * work as well. The old raw matrix reader is deleted.
+ * This is essential, like bio_read. For Vol Down (keycode 1),
+ * detect_key reads KPD_MEM1 bit 0 directly, the same register
+ * the old raw matrix reader read. It does not init or debounce
+ * the keypad. There is no keypad init in stock LK at all. Vol Up
+ * and Power go through LK's pwrap/PMIC path, so they work as
+ * well. The old raw matrix reader is deleted.
  *
  * Combination: a bitmask of enum loki_key. Every key in the
  * mask must be held. One key, Vol Down, is the Advan default.
@@ -24,7 +22,7 @@
  * The reader does not hardcode Vol Down.
  *
  * One call per key, once per decision. No double read, no
- * debounce loop. detect_key debounces in LK.
+ * debounce loop.
  */
 #include <stdint.h>
 

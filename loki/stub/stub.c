@@ -12,9 +12,10 @@
  *   2. Return 0: return to stock LK immediately. Android boots.
  *      The subpartition is never loaded, UFS is never touched.
  *   3. Return 1: load the `loki` subpartition (U-Boot) to
- *      0x60000000. Slot is tried in order, lk_a, lk_b, lk, in
- *      storage.c. On load failure, return 0. Stock LK continues.
- *      Android boots. Never brick on a missing payload.
+ *      0x60000000. Slot is the BCB slot, then plain lk, in
+ *      storage.c. The other slot is never tried. On load
+ *      failure, return 0. Stock LK continues. Android boots.
+ *      Never brick on a missing payload.
  *   4. Chainload U-Boot. Never return.
  *
  * Chainload, ported from lk_boot_chainload():

@@ -68,8 +68,8 @@
  *     stub cannot do without stock LK. Loading only, never
  *     keys, display, or decisions. Everything else the stub
  *     does itself, in hardware: keypad, UART, framebuffer
- *     from OVL0, watchdog restart, slot by trying lk_a,
- *     then lk_b, then lk.
+ *     from OVL0, watchdog restart, slot from the misc BCB,
+ *     current then plain lk, never the other slot.
  * Cave: DEADCODE_MSDC_EMMC, holds ONLY the stub, not Loki.
  * Hook: HOOK_TARGET_INIT_CALL, in bootstrap2().
  * Chainload: U-Boot at 0x60000000, PT_L1 at 0x601F0000.
@@ -79,7 +79,6 @@
 #define LOKI_BOARD_HOOK_STOCK_TARGET_VA	0xFFFF000050F46378ULL
 #define LOKI_BOARD_CAVE_ADDR		0xFFFF000050F1F240ULL
 #define LOKI_BOARD_CAVE_SIZE		27552U
-#define LOKI_BOARD_SUBPART_OFFSET	0x210000ULL
 #define LOKI_BOARD_CHAINLOAD_PHYS_BASE	0x60000000ULL
 #define LOKI_BOARD_PT_L1_PHYS		0x601F0000ULL
 #define LOKI_BOARD_FB_PHYS_0		0xFE007000U
@@ -96,10 +95,10 @@
  * stp x29, x30, [sp, #-16]!, indexes a table by keycode, checks
  * keycodes 0x47, 0x6, 0x3, 0x2. Same address in original Loki and
  * loki-bootloader board files.
- * Essential, like bio_read: at HOOK_TARGET_INIT_CALL the keypad
- * is not init yet, so a raw KPD_MEM1 read always says released.
- * detect_key is LK's own function, it inits and debounces the
- * keypad and reads the PMIC keys too. */
+ * For Vol Down (keycode 1) it reads KPD_MEM1 bit 0 directly.
+ * It does not init or debounce the keypad. There is no keypad
+ * init in stock LK at all. Vol Up and Power go through LK's
+ * pwrap/PMIC path. */
 #define LOKI_LK_DETECT_KEY		0xFFFF000050F5B940UL
 
 /* detect_key keycodes, per device, NOT portable.

@@ -137,6 +137,5 @@
   },
   "soc": "mt6789",
   "status": "scaffold",
-  "stock_lk_sha256": "a11516b640cfdadfc616dcca9db0160ad72dd473a035830b08ed5802883ae834",
-  "subpart_offset": "0x210000"
+  "stock_lk_sha256": "a11516b640cfdadfc616dcca9db0160ad72dd473a035830b08ed5802883ae834"
 }
