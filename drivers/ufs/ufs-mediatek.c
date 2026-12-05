@@ -354,8 +354,14 @@ static int ufs_mtk_check_sip_res(struct ufs_hba *hba,
 	long ret = (long)res->a0;
 
 	if (ret == ARM_SMCCC_RET_NOT_SUPPORTED) {
-		dev_err(hba->dev, "UFS SiP reset SMC not supported\n");
-		return -EOPNOTSUPP;
+		/* BL31 does not implement the UFS SiP reset. The
+		 * reset did not happen, but do not fail probe for
+		 * it: the device may already be reset, or link
+		 * startup will handle it, as upstream did by
+		 * ignoring the SMC result. Log it, and continue.
+		 */
+		dev_warn(hba->dev, "UFS SiP reset SMC not supported, continuing without device reset\n");
+		return 0;
 	}
 	if (ret < 0) {
 		dev_err(hba->dev, "UFS SiP reset SMC failed: %ld\n", ret);
