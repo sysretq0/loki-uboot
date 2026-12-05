@@ -88,7 +88,10 @@ static void write_pix8(u8 *fb, uint bpix, enum video_format eformat,
 			*fb++ = cte->blue;
 			*fb++ = cte->green;
 			*fb++ = cte->red;
-			*fb++ = 0;
+			/* A8R8G8B8: alpha 0 is invisible on DISP_OVL0.
+			 * Force opaque, like VIDEO_RGBA8888 above.
+			 */
+			*fb++ = eformat == VIDEO_A8R8G8B8 ? 0xff : 0;
 		}
 	}
 }
@@ -423,7 +426,10 @@ int video_bmp_display(struct udevice *dev, ulong bmp_image, int x, int y,
 						*fb++ = *bmap++;
 						*fb++ = *bmap++;
 						*fb++ = *bmap++;
-						*fb++ = 0;
+						/* A8R8G8B8: alpha 0 is invisible on DISP_OVL0.
+						 * Force opaque. Other formats keep 0.
+						 */
+						*fb++ = eformat == VIDEO_A8R8G8B8 ? 0xff : 0;
 					}
 				}
 				fb -= priv->line_length + width * (bpix / 8);
@@ -461,7 +467,17 @@ int video_bmp_display(struct udevice *dev, ulong bmp_image, int x, int y,
 						*fb++ = *bmap++;
 						*fb++ = *bmap++;
 						*fb++ = *bmap++;
-						*fb++ = *bmap++;
+						/* A8R8G8B8: source BMP alpha is often 0,
+						 * which is invisible on DISP_OVL0.
+						 * Force opaque. Other formats keep
+						 * the source byte.
+						 */
+						if (eformat == VIDEO_A8R8G8B8) {
+							bmap++;
+							*fb++ = 0xff;
+						} else {
+							*fb++ = *bmap++;
+						}
 					}
 				}
 				fb -= priv->line_length + width * (bpix / 8);
