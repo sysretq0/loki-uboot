@@ -21,6 +21,25 @@
  *   - fit_addr_r         : 0x68000000 (48 MiB FIT staging buffer)
  *   - ramdisk_addr_r     : 0x6B000000 (32 MiB loose initrd staging)
  *   - fdt_high/initrd_hi : 0x6D000000 (cleanly below relocated U-Boot)
+ *
+ * Boot menu, top entry: Boot Android, like og Loki.
+ *
+ * Og Loki booted Android by returning to stock LK, and stock
+ * LK booted Android from the active slot, with firmware,
+ * AVB, and slot_suffix. U-Boot cannot return to the LK
+ * instance that called it, so the U-Boot-native equivalent
+ * is bootmeth_android: read boot_a/boot_b, vendor_boot,
+ * misc/BCB, pick the active slot, set androidboot.slot_suffix,
+ * and boot the Android boot.img v4.
+ *
+ * Limitation, not hidden: upstream bootmeth_android only
+ * works on MMC bootdevs, bootflow_iter_check_mmc(), and
+ * bcb_find_partition_and_load("mmc", ...). Advan uses UFS
+ * on SCSI, not MMC. Until that check is reworked for
+ * SCSI/UFS, this entry will skip UFS and fall back to
+ * script/extlinux. That rework, or chainloading stock LK
+ * from lk_a/lk_b, is the next step. Do not claim this
+ * entry boots Android until it is tested on the phone.
  */
 #define CFG_EXTRA_ENV_SETTINGS \
 	"stdin=serial,button-kbd\0" \
@@ -38,8 +57,8 @@
 	"fit_addr_r=0x68000000\0" \
 	"ramdisk_addr_r=0x6b000000\0" \
 	"menucmd=bootmenu -1\0" \
-	"bootmenu_0=Boot Mainline Linux=" \
-		"bootmeth order script extlinux; " \
+	"bootmenu_0=Boot Android=" \
+		"bootmeth order android script extlinux; " \
 		"bootflow scan -lb; pause; run menucmd\0" \
 	"bootmenu_1=Boot UEFI=" \
 		"bootmeth order efi efi_mgr; " \

@@ -25,7 +25,7 @@
  *   - Stealth, no key: return 0. Android boots, U-Boot never runs.
  *   - Stealth + key, or mode menu: return 1. Enter U-Boot.
  *     U-Boot shows its bootmenu, on UART and on screen.
- *     Boot Mainline Linux in that menu boots the system.
+ *     Boot Android in that menu boots the system, like og Loki.
  */
 #include "entry.h"
 #include "config.h"

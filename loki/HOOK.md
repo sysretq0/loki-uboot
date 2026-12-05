@@ -21,7 +21,7 @@ The hook does not decide. Loki decides. The hook only loads Loki.
   U-Boot starts, and its own boot menu is the menu.
   There is no separate Loki menu. Do not add a Loki TUI.
   U-Boot menu, in `include/configs/mt6789.h`: `bootmenu -1`,
-  Boot Mainline Linux, Boot UEFI, USB Fastboot, USB Serial
+  Boot Android, Boot UEFI, USB Fastboot, USB Serial
   Console, Reboot, Power Off, Loki Firmware.
 
 ## Alternative, earlier hook
@@ -43,7 +43,7 @@ The hook does not decide. Loki decides. The hook only loads Loki.
 3. Boot, Vol Down held. Expected: U-Boot starts, and its boot
    menu appears on UART and on screen. It logs
    "loki: key held, intercept, entering U-Boot".
-   Boot Mainline Linux in that menu boots the system.
+   Boot Android in that menu boots the system, like og Loki: active slot, boot.img, slot_suffix.
 4. Boot, Vol Down held, choose Power Off in the U-Boot menu.
    Expected: phone powers off.
 5. Only then, trust the hook in daily use.

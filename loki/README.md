@@ -20,7 +20,7 @@ Menu and chainload only. No firmware in v1.
 
 The menu is U-Boot itself. There is no separate Loki TUI.
 When Loki intercepts, it enters U-Boot, and U-Boot shows
-its own boot menu, `bootmenu -1`, with Boot Mainline Linux,
+its own boot menu, `bootmenu -1`, with Boot Android,
 Boot UEFI, USB Fastboot, USB Serial Console, Reboot, Power Off, Loki Firmware.
 See `include/configs/mt6789.h`.
 
@@ -64,7 +64,7 @@ First test, safe by construction:
 - If that fails, the hook or the entry is wrong, not Android.
 - Then boot with Vol Down held. Expected: U-Boot starts,
   and its boot menu appears on UART and on screen.
-  Boot Mainline Linux in that menu boots the system.
+  Boot Android in that menu boots the system, like og Loki.
 
 That is the test that proves the intercept without losing boot.
 Only after that test passes do we trust the hook in daily use.
