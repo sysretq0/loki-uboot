@@ -5,7 +5,7 @@
  * Adapted from old Loki payload/sec/bl31_hook.c. The differences:
  *
  * - Two rings, not one. Early ring (64 KiB, 1024 records) at the ring
- *   base, frozen after early boot. Continuous ring (960 KiB, 15360
+ *   base, frozen after early boot. Continuous ring (448 KiB, 7167
  *   records) at ring base + 64 KiB, circular, always recording.
  *   The split is the point: early is frozen so firmware loading SMCs
  *   are never overwritten; continuous is circular so it always shows
@@ -137,7 +137,7 @@ void loki_el3_ctrl_dispatch(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags
 		st->filter_mask = (u32)a2;
 		st->flags = (u32)a3 & LOKI_EL3_FLAG_ALLOW_OS_CTRL;
 		if (enable) {
-			/* Map the whole 1 MiB ring now, not lazily.
+			/* Map the whole 512 KiB ring now, not lazily.
 			 * If mapping fails, tracing stays off. */
 			if (!st->ring_mapped) {
 				int mrc = el3_mmap_add(ring_pa, (u64)LOKI_EL3_RING_SIZE,

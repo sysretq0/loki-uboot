@@ -161,7 +161,7 @@ patch plus the boot_para flag.
 
 ### Ring layout (agreed)
 
-Total: 1 MiB. Split into early and continuous.
+Total: 512 KiB. Split into early and continuous.
 
 - Record size: 64 bytes. FID, three arguments (x1-x3),
   return value, timestamp (cntpct), flags. The flags
@@ -174,18 +174,21 @@ Total: 1 MiB. Split into early and continuous.
   early boot, then frozen. It holds the firmware loading
   SMCs (SCP, SPM, modem) and other early boot SMCs.
   It is never overwritten.
-- Continuous ring: 960 KiB, 15360 records. Circular.
+- Continuous ring: 448 KiB, 7167 records. Circular.
   Always recording. Overwrites the oldest entries when
   it fills. Holds a large window of recent SMCs.
-- Total: 64 KiB + 960 KiB = 1 MiB.
+- Total: 64 KiB + 448 KiB = 512 KiB.
 - The ring lives in DRAM. U-Boot must reserve it in the
   DT, as a reserved-memory node, before the kernel boots,
   so the kernel does not overwrite it.
-- Ring address: provisionally 0xBFF40000, 1 MiB. It extends
-  past the old 384 KiB slot and past the end of the
-  atf-log region (0xC0000000). Whether 0xC0000000..0xC0040000
-  is free DRAM must be verified against the phone's memory
-  map before use. It is an open item, see below.
+- Ring address: provisionally 0xBFF40000, 512 KiB, ending
+  at 0xBFFC0000. It fits inside the ATF log area without
+  overlapping the ATF log itself at 0xC0000000, with
+  256 KiB of headroom. A 1 MiB ring would end at
+  0xC0040000 and overlap the ATF log. SMC tracing matters
+  most on Android, where the ATF log reserved-memory
+  exposure is how the ring is read without /dev/mem, so
+  the ring must fit inside the ATF log area.
 
 ### What sec does, in order
 
@@ -199,7 +202,7 @@ Total: 1 MiB. Split into early and continuous.
 3. **Boot, U-Boot early:** U-Boot reads boot_para. If
    sec is enabled, U-Boot issues an SMC (private FID,
    TRACE_CTRL, enable=1) to the hook. The hook maps the
-   ring (1 MiB, at the reserved address) and enables
+   ring (512 KiB, at the reserved address) and enables
    tracing. This happens before firmware loading, so
    the early SMCs are captured.
 4. **Boot, firmware loading:** U-Boot loads SCP, SPM,
@@ -237,7 +240,7 @@ Implemented, on branch `loki`, commits dd35935be96 through 6d484a32fe5:
   config in the `para` partition (magic LKE3), and early enable
   from board_late_init.
 - `board/mediatek/mt6789/mt6789.c` — ft_board_setup reserves the
-  1 MiB ring as a no-map reserved-memory node in the kernel DT.
+  512 KiB ring as a no-map reserved-memory node in the kernel DT.
 - `configs/mt6789_advan_x1_defconfig` — CONFIG_OF_BOARD_SETUP=y
   (so ft_board_setup is called) and CONFIG_CMD_SEC=y.
 - `cmd/sec.c` — the sec command (status, on, off, toggle, ring).
@@ -278,12 +281,13 @@ so it is not forgotten.
 
 ## Open / unproven items
 
-1. **Ring address.** The 1 MiB ring is provisionally at
-   0xBFF40000..0xC0040000. It extends past the end of the
-   atf-log region (0xC0000000). Whether
-   0xC0000000..0xC0040000 is free DRAM must be verified
-   against the phone's memory map before use. If it is not
-   free, the ring base must change. The base is a single
+1. **Ring address.** The 512 KiB ring is provisionally at
+   0xBFF40000..0xBFFC0000. It fits inside the ATF log area
+   without overlapping the ATF log itself at 0xC0000000,
+   with 256 KiB of headroom. Whether the 512 KiB region
+   itself is free DRAM must still be verified against the
+   phone's memory map before use. If it is not free, the
+   ring base must change. The base is a single
    #define in target_config.h and sec.h.
 2. **bl2_ext cave.** The cave (0x16800, 5888 B) and hook
    point (BL at 0x66c0 -> 0x436c4) are inherited from old

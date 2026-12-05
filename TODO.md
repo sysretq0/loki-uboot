@@ -22,8 +22,9 @@ To test:
   reserved-memory node). Not proven yet.
 
 Unproven:
-- Ring base 0xBFF40000, 1 MiB, extends past the atf-log region
-  (0xC0000000). Whether 0xC0000000..0xC0040000 is free DRAM must
+- Ring base 0xBFF40000, 512 KiB, ends at 0xBFFC0000, before
+  the ATF log at 0xC0000000. It fits without overlapping.
+  Whether the 512 KiB region itself is free DRAM must still
   be verified against the phone's memory map.
 - bl2_ext cave: 3 apparent branches into the cave from outside
   (0x166b0, 0x167d8, 0x1809c). May be data misdecoded as code, or

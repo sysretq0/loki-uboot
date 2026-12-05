@@ -98,7 +98,7 @@ int board_fix_fdt(void *rw_fdt_blob)
 /*
  * ft_board_setup - reserve the Loki sec SMC ring in the kernel DT.
  *
- * The 1 MiB ring (see sec.h) must not be overwritten by the kernel.
+ * The 512 KiB ring (see sec.h) must not be overwritten by the kernel.
  * Add it as a no-map reserved-memory node. The ring base is provisional
  * (see loki/sec/targets/mt6789/target_config.h). If the base changes,
  * sec.h must change with it.

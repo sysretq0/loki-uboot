@@ -12,12 +12,14 @@
  *
  * Ring address is PROVISIONAL. The old ring was 0xBFF40000, 384 KiB,
  * inside the atf-log-reserved region (0xBFE00000..0xC0000000, 2 MiB).
- * The new ring is 1 MiB at the same base, 0xBFF40000..0xC0040000.
- * It extends past the old 384 KiB slot and past the end of the
- * atf-log region (0xC0000000). Whether 0xC0000000..0xC0040000 is free
- * DRAM must be verified against the phone's memory map before use.
- * If it is not free, the ring base must change. The base is a single
- * #define so it is easy to change.
+ * The new ring is 512 KiB at the same base, 0xBFF40000..0xBFFC0000.
+ * It fits inside the ATF log area without overlapping the ATF log
+ * itself at 0xC0000000: 0xBFF40000 + 512 KiB = 0xBFFC0000, which
+ * leaves 256 KiB of headroom before 0xC0000000. A 1 MiB ring would
+ * end at 0xC0040000 and overlap the ATF log. The ring must fit here
+ * because SMC tracing matters most on Android, where the ATF log
+ * reserved-memory exposure is how the ring is read without /dev/mem.
+ * The base is a single #define so it is easy to change.
  */
 #ifndef LOKI_SEC_TARGET_CONFIG_H
 #define LOKI_SEC_TARGET_CONFIG_H
@@ -47,8 +49,9 @@
 #define LOKI_EL3_BL31_PATCH_SIP_ENTRY		0x140043e0
 #define LOKI_EL3_BL31_PATCH_SIP_CALL		0x940071c2
 
-/* SMC trace ring: 1 MiB at 0xBFF40000. PROVISIONAL, see header comment.
- * Early ring: 64 KiB at ring base. Continuous ring: 960 KiB at base + 64 KiB.
+/* SMC trace ring: 512 KiB at 0xBFF40000. PROVISIONAL, see header comment.
+ * Early ring: 64 KiB at ring base. Continuous ring: 448 KiB at base + 64 KiB.
+ * Ends at 0xBFFC0000, before the ATF log at 0xC0000000. No overlap.
  */
 #define LOKI_EL3_RING_PHYS			0xBFF40000ULL
 #define LOKI_EL3_RING_MT_ATTR			0x19U

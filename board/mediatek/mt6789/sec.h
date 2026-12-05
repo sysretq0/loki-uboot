@@ -24,7 +24,7 @@
 
 /* Ring geometry. Must match the EL3 hook. */
 #define LOKI_SEC_RING_PHYS		0xBFF40000ULL
-#define LOKI_SEC_RING_SIZE		0x00100000U	/* 1 MiB */
+#define LOKI_SEC_RING_SIZE		0x00080000U	/* 512 KiB */
 #define LOKI_SEC_EARLY_SIZE		0x00010000U	/* 64 KiB */
 #define LOKI_SEC_EARLY_CAPACITY		((LOKI_SEC_EARLY_SIZE - 64U) / 64U)
 #define LOKI_SEC_CONT_OFF		LOKI_SEC_EARLY_SIZE
@@ -76,7 +76,7 @@ int loki_sec_cfg_write(const struct loki_sec_cfg *cfg);
 int loki_sec_early_enable(void);
 
 /* Read bytes from the ring via the READ_RING SMC.
- * off is a byte offset in the 1 MiB ring, len is the byte count
+ * off is a byte offset in the 512 KiB ring, len is the byte count
  * (must be a multiple of 24 and fit in the ring). */
 int loki_sec_ring_read(u64 off, u64 *buf, u32 len);
 

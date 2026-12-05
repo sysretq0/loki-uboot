@@ -10,8 +10,8 @@
  * targets/<board>/target_config.h, never here.
  *
  * Adapted from old Loki payload/sec/el3_abi.h. The ring layout is new:
- * 1 MiB total, split into an early ring (64 KiB, frozen) and a
- * continuous ring (960 KiB, circular). The record format is the same
+ * 512 KiB total, split into an early ring (64 KiB, frozen) and a
+ * continuous ring (448 KiB, circular). The record format is the same
  * 64 bytes as old Loki. The NS flag (bit 2) differentiates normal
  * world (1) from secure world (0).
  */
@@ -67,17 +67,23 @@
 #define LOKI_EL3_RING_HDR_SIZE		64U
 #define LOKI_EL3_RING_REC_SIZE		64U
 
-/* Ring layout: 1 MiB total.
+/* Ring layout: 512 KiB total.
  *   Early ring: 64 KiB at ring base. 1024 records. Frozen after early boot.
- *   Continuous ring: 960 KiB at ring base + 64 KiB. 15360 records. Circular.
+ *   Continuous ring: 448 KiB at ring base + 64 KiB. 7167 records. Circular.
  * The split is the point: early is frozen so firmware loading SMCs are
  * never overwritten; continuous is circular so it always shows recent SMCs.
+ * 512 KiB fits in the ATF log area without overlapping it: the ring
+ * starts at 0xBFF40000 and ends at 0xBFFC0000, before the ATF log
+ * at 0xC0000000. A 1 MiB ring would end at 0xC0040000 and overlap
+ * the ATF log. SMC tracing matters most on Android, where the ATF
+ * log reserved-memory exposure is how the ring is read without
+ * /dev/mem, so the ring must fit inside the ATF log area.
  */
-#define LOKI_EL3_RING_SIZE		0x00100000U	/* 1 MiB total */
+#define LOKI_EL3_RING_SIZE		0x00080000U	/* 512 KiB total */
 #define LOKI_EL3_EARLY_SIZE		0x00010000U	/* 64 KiB early */
 #define LOKI_EL3_EARLY_CAPACITY		((LOKI_EL3_EARLY_SIZE - LOKI_EL3_RING_HDR_SIZE) / LOKI_EL3_RING_REC_SIZE)
-#define LOKI_EL3_CONT_OFF		LOKI_EL3_EARLY_SIZE	/* continuous ring offset in the 1 MiB */
-#define LOKI_EL3_CONT_SIZE		(LOKI_EL3_RING_SIZE - LOKI_EL3_EARLY_SIZE)	/* 960 KiB */
+#define LOKI_EL3_CONT_OFF		LOKI_EL3_EARLY_SIZE	/* continuous ring offset in the 512 KiB */
+#define LOKI_EL3_CONT_SIZE		(LOKI_EL3_RING_SIZE - LOKI_EL3_EARLY_SIZE)	/* 448 KiB */
 #define LOKI_EL3_CONT_CAPACITY		((LOKI_EL3_CONT_SIZE - LOKI_EL3_RING_HDR_SIZE) / LOKI_EL3_RING_REC_SIZE)
 
 /* FID that signals the kernel is booting (chainload). When the hook sees
