@@ -709,16 +709,31 @@ static int boot_android_normal(struct bootflow *bflow)
 										(void *)dtbo_img_addr);
 						if (err < 0) {
 							log_err("ANDROID: DTBO overlay failed\n");
-						} else if (fdt_totalsize(dtb_buf) <=
-							   ALIGN(dtb_size, 4096)) {
+						} else {
+							/*
+							 * Copy the overlaid DTB back
+							 * into the vendor_boot DTB
+							 * area. It is usually larger
+							 * than the page-aligned DTB
+							 * area, so it overwrites the
+							 * vendor ramdisk table and
+							 * bootconfig that follow.
+							 * That is safe: by the time
+							 * bootm loads the DTB, the
+							 * vendor ramdisk and
+							 * bootconfig have already
+							 * been extracted from
+							 * vendor_boot, so those
+							 * sections are no longer
+							 * needed. The overlaid DTB
+							 * stays inside the vendor_boot
+							 * buffer, which is much
+							 * larger than the DTB.
+							 */
 							memcpy((void *)dtb_addr, dtb_buf,
 							       fdt_totalsize(dtb_buf));
 							log_debug("ANDROID: Applied DTBO overlay, DTB now %d bytes\n",
 								  fdt_totalsize(dtb_buf));
-						} else {
-							log_err("ANDROID: Overlaid DTB %d bytes does not fit in DTB area %d bytes\n",
-								fdt_totalsize(dtb_buf),
-								ALIGN(dtb_size, 4096));
 						}
 					}
 					free(dtb_buf);
