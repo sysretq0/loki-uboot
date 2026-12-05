@@ -36,4 +36,16 @@
 int loki_fw_load(const char *part_name, const char *image_name,
 		 void *dest, u32 max_size);
 
+/*
+ * loki_fw_load_scp - load the SCP (tinysys) firmware.
+ *
+ * Loads tinysys-scp-RV55_A and tinysys-scp-RV55_A_dram from the
+ * slotted `scp` partition (slot is "_a" or "_b"), reserves the
+ * 6 MiB DRAM at 0xBF800000, copies the first 8 KiB to SCP SRAM,
+ * writes the info words, and issues the 0xC200040F SMC sequence
+ * in the hardware-proven order (sub 2, 1, 3, 4, 5, EMIMPU, sub 0,
+ * EMIMPU). Returns 0 or a negative errno. Fails loudly.
+ */
+int loki_fw_load_scp(const char *slot);
+
 #endif /* __MT6789_FIRMWARE_H */

@@ -35,12 +35,16 @@
  */
 
 #include <blk.h>
+#include <cpu_func.h>
 #include <errno.h>
 #include <linux/kernel.h>
 #include <linux/string.h>
 #include <log.h>
 #include <malloc.h>
 #include <part.h>
+#include <asm/io.h>
+#include <asm/ptrace.h>
+#include <asm/system.h>
 
 #include "firmware.h"
 
@@ -238,4 +242,218 @@ int loki_fw_load(const char *part_name, const char *image_name,
 	log_err("LOKI FW: partition '%s' has unknown container magic 0x%08x\n",
 		part_name, magic);
 	return -EINVAL;
+}
+
+/*
+ * fw_smc - issue one SMC to ATF, reusing U-Boot's smc_call (the
+ * same mechanism sec.c uses). FID in x0, args in x1-x4, returns in
+ * x0-x1. Returns the x0 return value as a signed int. out0/out1 get
+ * the raw x0/x1 returns. Do not write a new SMC caller; smc_call
+ * is U-Boot's.
+ */
+static int fw_smc(u32 fid, u64 a0, u64 a1, u64 a2, u64 a3,
+		  u64 *out0, u64 *out1)
+{
+	struct pt_regs regs;
+
+	memset(&regs, 0, sizeof(regs));
+	regs.regs[0] = (u64)fid;
+	regs.regs[1] = a0;
+	regs.regs[2] = a1;
+	regs.regs[3] = a2;
+	regs.regs[4] = a3;
+	smc_call(&regs);
+	if (out0)
+		*out0 = regs.regs[0];
+	if (out1)
+		*out1 = regs.regs[1];
+	return (int)(s32)regs.regs[0];
+}
+
+/*
+ * fw_smc_check - issue one SMC and fail loudly if ATF returns
+ * nonzero. The hardware trace (docs/firmware-loading.md) shows
+ * r0 == 0 for the SCP, SPM, and EMIMPU SMCs. The modem sub 2 SMC
+ * legitimately returns a nonzero handle, so modem code does not use
+ * this helper for that call.
+ */
+static int fw_smc_check(u32 fid, u64 a0, u64 a1, u64 a2, u64 a3,
+			const char *what)
+{
+	int ret = fw_smc(fid, a0, a1, a2, a3, NULL, NULL);
+
+	if (ret) {
+		log_err("LOKI FW: %s SMC 0x%08x returned %d\n",
+			what, fid, ret);
+		return -EIO;
+	}
+	return 0;
+}
+
+/* Build a slotted partition name, e.g. "scp" + "_a" -> "scp_a". */
+static void fw_part_name(char *buf, size_t size, const char *base,
+			 const char *slot)
+{
+	snprintf(buf, size, "%s%s", base, slot);
+}
+
+/* EMIMPU SMC, used by the SCP and modem loads. */
+#define EMIMPU_SMC_FID		0x82000415U
+
+/*
+ * SCP (tinysys), stock LK loader 0x50F26FC4, wrapper 0x50F5DE58.
+ * Hardware-proven by the SMC trace, docs/firmware-loading.md.
+ */
+#define SCP_DRAM_BASE		0xBF800000UL
+#define SCP_DRAM_SIZE		0x600000UL	/* 6 MiB */
+#define SCP_DRAM_DRAM_OFF	0x200000UL	/* dram image at base + 2 MiB */
+#define SCP_SRAM_BASE		0x10500000UL
+#define SCP_SRAM_SIZE		0xC0000UL	/* 768 KiB, LK DTB scp_sramSize */
+#define SCP_SRAM_COPY_SIZE	0x2000UL	/* first 8 KiB of RV55_A */
+#define SCP_REG_BASE		0x107A5080UL
+#define SCP_SHARED_BASE		0x8F000000UL
+#define SCP_SHARED_SIZE		0x7A0000UL
+#define SCP_SMC_FID		0xC200040FU
+
+int loki_fw_load_scp(const char *slot)
+{
+	char part[16];
+	u32 dram_base = SCP_DRAM_BASE + SCP_DRAM_DRAM_OFF;
+	u32 dram_end;
+	int rv55_size, dram_size;
+	int ret;
+
+	fw_part_name(part, sizeof(part), "scp", slot);
+
+	/*
+	 * The SCP DRAM window is deliberately unmapped in U-Boot's
+	 * mem_map (arch/arm/mach-mediatek/mt6789/init.c: the
+	 * 0x70000000..0xFDFFFFFF windows are left unmapped so
+	 * speculative accesses cannot trigger bus firewall SErrors).
+	 * Map it now, as Normal memory, so the images can be written.
+	 * The kernel builds its own page tables; this mapping is only
+	 * for the load. mmu_map_region splits 2 MiB blocks into 4 KiB
+	 * pages where the range is not 2 MiB aligned.
+	 */
+	mmu_map_region(SCP_DRAM_BASE, SCP_DRAM_SIZE, false);
+
+	/* Sub 2: reserve the SCP DRAM region. Trace SEQ 62. */
+	ret = fw_smc_check(SCP_SMC_FID, 2, SCP_DRAM_BASE, SCP_DRAM_SIZE,
+			   0, "SCP sub 2");
+	if (ret)
+		return ret;
+
+	/* Zero the SRAM, as LK does (0x50F58ECC), then load both
+	 * images into DRAM. */
+	memset((void *)SCP_SRAM_BASE, 0, SCP_SRAM_SIZE);
+	rv55_size = loki_fw_load(part, "tinysys-scp-RV55_A",
+				 (void *)SCP_DRAM_BASE, 0x200000);
+	if (rv55_size < 0)
+		return rv55_size;
+	dram_size = loki_fw_load(part, "tinysys-scp-RV55_A_dram",
+				 (void *)(ulong)dram_base, 0x200000);
+	if (dram_size < 0)
+		return dram_size;
+	flush_dcache_range(SCP_DRAM_BASE, dram_base + dram_size);
+
+	/*
+	 * LK duplicates the dram image at dram_base +
+	 * round_up(dram_size, 1024) (LK 0x50F27770, a memcpy with
+	 * dst = dram_end, src = dram_base). Purpose unproven;
+	 * possibly the second hart (LK DTB says twohart = 1).
+	 * Reproduce it exactly.
+	 */
+	dram_end = dram_base + ALIGN(dram_size, 1024);
+	memcpy((void *)(ulong)dram_end, (void *)(ulong)dram_base,
+	       dram_size);
+	flush_dcache_range(dram_base, dram_end + dram_size);
+
+	/* Copy the first 8 KiB of RV55_A to SCP SRAM. LK 0x50F27784. */
+	memcpy((void *)SCP_SRAM_BASE, (void *)SCP_DRAM_BASE,
+	       SCP_SRAM_COPY_SIZE);
+
+	/*
+	 * Info words, offsets from the SRAM base. LK 0x50F2779c
+	 * onwards writes them after the 8 KiB copy. The image has
+	 * zeros at +4..+28 and the reset vector (JAL) at +0 is left
+	 * alone. Corrected from the disassembly: the words start at
+	 * +4, not +0, and the scpctl word is at +44, not +40. An
+	 * earlier reading had them shifted by one word; the
+	 * disassembly (stp w8, w21, [x25] with x25 = SRAM + 4)
+	 * settles it.
+	 *   +4:  RV55_A DRAM base
+	 *   +8:  SRAM copy size (0x2000)
+	 *   +12: DRAM base + 0x2000
+	 *   +16: RV55_A size, clamped to scp_sramSize
+	 *   +20: dram image base
+	 *   +24: dram image size
+	 *   +28: dram end (dram base + round_up(dram size, 1024))
+	 *   +44: scpctl, 0 (no scpctl prop in the LK DTB)
+	 */
+	writel(SCP_DRAM_BASE, SCP_SRAM_BASE + 4);
+	writel(SCP_SRAM_COPY_SIZE, SCP_SRAM_BASE + 8);
+	writel(SCP_DRAM_BASE + SCP_SRAM_COPY_SIZE, SCP_SRAM_BASE + 12);
+	writel(min_t(u32, rv55_size, SCP_SRAM_SIZE), SCP_SRAM_BASE + 16);
+	writel(dram_base, SCP_SRAM_BASE + 20);
+	writel(dram_size, SCP_SRAM_BASE + 24);
+	writel(dram_end, SCP_SRAM_BASE + 28);
+	writel(0, SCP_SRAM_BASE + 44);
+
+	/* Sub 1: start the dram image. Trace SEQ 63. */
+	ret = fw_smc_check(SCP_SMC_FID, 1, dram_base, dram_size, 0,
+			   "SCP sub 1");
+	if (ret)
+		return ret;
+
+	/* Sub 3. Trace SEQ 64. */
+	ret = fw_smc_check(SCP_SMC_FID, 3, 0, 0, 0, "SCP sub 3");
+	if (ret)
+		return ret;
+
+	/*
+	 * Register writes at 0x107A5080, between sub 3 and sub 4.
+	 * LK 0x50F2783c onwards, after a dsb.
+	 */
+	__asm__ volatile("dsb sy" : : : "memory");
+	writel(0x11111011, SCP_REG_BASE);
+	writel(1, SCP_REG_BASE + 4);
+	writel(0, SCP_REG_BASE + 8);
+
+	/* Sub 4, sub 5. Trace SEQ 65, 66. */
+	ret = fw_smc_check(SCP_SMC_FID, 4, 0, 0, 0, "SCP sub 4");
+	if (ret)
+		return ret;
+	ret = fw_smc_check(SCP_SMC_FID, 5, 0, 0, 0, "SCP sub 5");
+	if (ret)
+		return ret;
+
+	/* EMIMPU pair 1. Trace SEQ 67, 68. */
+	ret = fw_smc_check(EMIMPU_SMC_FID, 0, 0x600bf80, 0x100bfe0,
+			   0xb6db6d, "SCP EMIMPU 1");
+	if (ret)
+		return ret;
+	ret = fw_smc_check(EMIMPU_SMC_FID, 0, 0x600bf80, 0xbfe0,
+			   0xb6d168, "SCP EMIMPU 2");
+	if (ret)
+		return ret;
+
+	/* Sub 0: reserve the SCP shared RAM. Trace SEQ 69. */
+	ret = fw_smc_check(SCP_SMC_FID, 0, SCP_SHARED_BASE,
+			   SCP_SHARED_SIZE, 0, "SCP sub 0");
+	if (ret)
+		return ret;
+
+	/* EMIMPU pair 2. Trace SEQ 70, 71. */
+	ret = fw_smc_check(EMIMPU_SMC_FID, 0, 0x7008f00, 0x1008f7a,
+			   0xb6db6d, "SCP EMIMPU 3");
+	if (ret)
+		return ret;
+	ret = fw_smc_check(EMIMPU_SMC_FID, 0, 0x7008f00, 0x8f7a,
+			   0xb6d168, "SCP EMIMPU 4");
+	if (ret)
+		return ret;
+
+	log_info("LOKI FW: SCP loaded (RV55_A %d bytes, dram %d bytes)\n",
+		 rv55_size, dram_size);
+	return 0;
 }
