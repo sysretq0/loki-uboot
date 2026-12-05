@@ -2564,6 +2564,12 @@ config CMD_PAUSE
 	  Delay execution waiting for any user input.
 	  Useful to allow the user to read a failure log.
 
+config CMD_SEC
+	bool "sec command"
+	help
+	  Loki sec (EL3) SMC tracer control: status, on, off, toggle, ring.
+	  Talks to the Stage-1 EL3 hook via Loki's private SiP FID.
+
 config CMD_RNG
 	bool "rng command"
 	depends on DM_RNG

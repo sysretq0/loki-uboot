@@ -109,7 +109,7 @@
 		"bootmeth order efi efi_mgr; " \
 		"bootflow scan -lb; pause; run menucmd\0" \
 	"bootmenu_3=Loki Firmware=" \
-		"echo Loki firmware (sec/hyp/init) is not built yet; " \
+		"sec toggle; sec status; sec ring 16; " \
 		"pause; run menucmd\0" \
 	"bootmenu_4=USB Fastboot Mode=" \
 		"echo Starting USB Fastboot (scsi 2)...; " \
