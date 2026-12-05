@@ -258,7 +258,27 @@ Implemented, on branch `loki`, commits dd35935be96 through 6d484a32fe5:
   records, the firmware loading SMCs) first, then the last n
   records from the continuous ring (default 16), filtered by
   world using the NS flag: all (default), secure only, normal
-  only. `sec ring 16` is what the menu runs.
+  only. `sec ring 16` is what the menu runs. Each record shows
+  a decoded SMC name after r0 (see below).
+- `board/mediatek/mt6789/sec_names.{c,h}` — SMC function ID name
+  decoding in U-Boot, ported from old Loki's 67-entry SiP table
+  and 22-entry PSCI table. Same table as the runtime binary, so
+  the names match in both places.
+- `runtime/` — the static C++ `loki` CLI, sec only. `loki sec
+  smc dump [secure|normal|all]` prints the same name column.
+  Name decoding lives in `runtime/src/smc_names.cpp`.
+
+### SMC name decoding
+
+Both `sec ring` (U-Boot) and `loki sec smc dump` (runtime)
+decode each FID to a name, using the same tables ported from
+old Loki: 67 MediaTek SiP entries, 22 PSCI entries, plus SMCCC
+arch, Trustonic/Mobicore/TOS, and the LOKI mux. The firmware
+SMCs are all named: SCP 0xC200040F, SPM 0x82000410, modem
+0xC200040B. Unknown FIDs print as `SMC_0x%08X`. The secure /
+normal filter was verified with a synthetic ring: `secure`
+shows only NS=0 records, `normal` shows only NS=1 records,
+default shows both, in both rings and in both tools.
 - `include/configs/mt6789.h` — the Loki Firmware menu entry runs
   `sec toggle; sec status; sec ring 16`.
 - `scripts/loki-tools/pack.py` — --sec-cave injects the bl2_ext

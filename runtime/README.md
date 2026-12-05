@@ -77,6 +77,43 @@ That is how firmware loading is debugged. The output format
 matches the U-Boot `sec ring` command, so a ring dumped here
 lines up with one dumped in U-Boot.
 
+## SMC name decoding
+
+Each record shows a decoded name after r0, not bare hex.
+The names come from old Loki's FID tables: 67 MediaTek SiP
+entries, 22 PSCI entries, plus SMCCC arch, Trustonic/Mobicore/
+TOS, and the LOKI mux. The firmware SMCs are all named:
+
+```sh
+0xC200040F  MTK_SIP_BL_TINYSYS_SCP_CONTROL_AARCH64   # SCP
+0x82000410  MTK_SIP_BL_LPM_CONTROL_AARCH32           # SPM
+0xC200040B  MTK_SIP_LK_CCCI_CONTROL_AARCH64          # modem
+0xC4000001  PSCI_CPU_SUSPEND
+0xC2000FF0  LOKI_EL3_SIP_MUX_AARCH64
+```
+
+Unknown FIDs print as `SMC_0x%08X`. The same decoding is
+in the U-Boot `sec ring` command, so the names match in
+both places.
+
+## Secure / normal filtering
+
+The NS flag (bit 2) tells which world issued the SMC: 1 is
+normal world (U-Boot, kernel), 0 is secure world (EL3, TEE).
+Filter with a word after `dump`:
+
+```sh
+loki sec smc dump            # all, both worlds (default)
+loki sec smc dump secure     # only secure world (NS flag clear)
+loki sec smc dump normal     # only normal world (NS flag set)
+```
+
+The same filter exists in U-Boot: `sec ring 16 secure`,
+`sec ring 16 normal`, `sec ring 16 all`. The filter was
+verified with a synthetic ring: `secure` shows only NS=0
+records, `normal` shows only NS=1 records, default shows
+both, in both the early ring and the continuous ring.
+
 ## Persistent config (`para`)
 
 Sec config lives in the `para` partition (GPT partition 3,
