@@ -1,10 +1,11 @@
 # Loki U-Boot TODO
 
-## Firmware loading (SMC)
+## Firmware loading
 
 LK loads firmware before the kernel starts, and failure
 aborts boot. U-Boot must reproduce the important loads.
-Docs: `docs/smc.md`. LK trace: 2026-12-06, stock LK
+Docs: `docs/firmware-loading.md`,
+`docs/boot-sequence.md`. LK trace: 2026-12-06, stock LK
 disassembly, `lk.bin`.
 
 Must implement:
@@ -38,42 +39,6 @@ Can skip (LK itself does not do them):
 - MCUPM load, SSPM load: no loader exists in LK.
 - Fastboot modem probe, AEE crash dumps, TEE load
   (BL2's job).
-
-Verify each with the Loki sec SMC tracer, by comparing
-U-Boot's SMCs to LK's SMCs on a working boot.
-
-## Loki sec (EL3, sideline)
-
-Plan: `docs/loki-sec-plan.md`. Based on old Loki and
-loki-bootloader EL3 hook. Start with EL3, the most
-capable level, and with SMC tracking.
-
-- EL3 hook: patch BL31 SiP handler entry, handle Loki's
-  own FID `0xC2000FF0`, resume to stock for everything else.
-- SMC tracer: record every SMC through the hook, FID,
-  args, return, timestamp, into a ring buffer in DRAM.
-- Fix the old weakness: the old tracer missed early SMCs,
-  even though those are the most important ones (SCP, SPM,
-  modem). The new one reserves for early and continuous:
-  ring and state are reserved and mapped at install time,
-  before the first SMC that matters, and tracing is on by
-  default, continuously, from install. No lazy mapping,
-  no enable flag that must be set first.
-- Stage-2 EL3 extension: the heavy commands (FW_MAP_DUMP,
-  DEVAPC_SET, SEC_PEEK, TEE_SCAN, SPM snapshot).
-- Loki sec is first because EL3 is the most capable, and
-  because the SMC tracer is needed to debug firmware
-  loading. Loki hyp (EL2) and Loki init come after, and
-  use Loki sec's SMC interface to install themselves.
-- Open: where the EL3 hook lives in the new fork (stub or
-  U-Boot), ring size, how U-Boot reads the ring, and the
-  reservation the kernel must not overwrite.
-
-Note: Loki Firmware entry is for Loki sec/hyp/init, the
-custom Loki layers. It is NOT for stock firmware (SCP,
-SPM, modem, consys). Stock firmware is loaded by the
-kernel via request_firmware, or by U-Boot in the firmware
-loading work above. Do not conflate the two.
 
 ## Android boot panics (needs investigation, deferred 2026-12-06)
 - Boot Android panics. The kernel panics, cause unknown.
