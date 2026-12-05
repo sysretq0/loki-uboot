@@ -1,0 +1,120 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * loki/sec/el3_abi.h — Loki sec (EL3) wire ABI.
+ *
+ * This header is the ABI between sec and everything that talks to it
+ * (U-Boot, hyp, the menu). Command numbers, magics, and header layouts
+ * are fixed: new commands are appended, never renumbered.
+ *
+ * Board-specific values (addresses, sizes, hook points) live in
+ * targets/<board>/target_config.h, never here.
+ *
+ * Adapted from old Loki payload/sec/el3_abi.h. The ring layout is new:
+ * 1 MiB total, split into an early ring (64 KiB, frozen) and a
+ * continuous ring (960 KiB, circular). The record format is the same
+ * 64 bytes as old Loki. The NS flag (bit 2) differentiates normal
+ * world (1) from secure world (0).
+ */
+#ifndef LOKI_SEC_EL3_ABI_H
+#define LOKI_SEC_EL3_ABI_H
+
+#ifndef __ASSEMBLER__
+#include <stdint.h>
+#endif
+
+/* Private SiP multiplexer FID intercepted at BL31 sip_smc_handler entry */
+#define LOKI_EL3_SIP_FID64		0xC2000FF0U
+#define LOKI_EL3_SIP_FID32		0x82000FF0U
+
+/* Magic & version returned by LOKI_EL3_CMD_PING */
+#define LOKI_EL3_MAGIC			0x4C4F4B49U	/* "LOKI" */
+#define LOKI_EL3_ABI_VERSION		0x00010000U	/* v1.0 */
+
+/* SMC command table — the numbers are the wire ABI. */
+#define LOKI_EL3_CMD_PING		0U	/* liveness */
+#define LOKI_EL3_CMD_TRACE_CTRL		1U	/* x2=enable, x3=filter_mask, x4=flags */
+#define LOKI_EL3_CMD_TRACE_STATUS	2U	/* read-only status + write_seq + ring_pa */
+#define LOKI_EL3_CMD_READ_RING		3U	/* x2=byte_off -> r0=0, r1..r3=3x u64 */
+#define LOKI_EL3_CMD_FREEZE_EARLY	4U	/* freeze the early ring (no args) */
+/* Commands 5..9 are reserved for hyp control and stage loading.
+ * They are NOT implemented in this Stage-1 hook. Stage-2 comes later. */
+#define LOKI_EL3_CMD_HYP_CTRL		5U	/* x2=enable, x3=hyp_entry_pa */
+#define LOKI_EL3_CMD_STAGE_COPY		8U	/* x2=dst_pa, x3=src_pa, x4=byte_len */
+#define LOKI_EL3_CMD_EXT_LOAD		9U	/* x2=byte_len */
+
+/* Filter mask bits (x3 in TRACE_CTRL) */
+#define LOKI_TRACE_FILTER_SKIP_LPM	(1U << 0)
+#define LOKI_TRACE_FILTER_SKIP_DCM	(1U << 1)
+#define LOKI_TRACE_FILTER_SKIP_WDT	(1U << 2)
+#define LOKI_TRACE_FILTER_SKIP_PSCI	(1U << 3)
+#define LOKI_TRACE_FILTER_SKIP_TOS	(1U << 4)
+#define LOKI_TRACE_FILTER_ONLY_TOS	(1U << 5)
+#define LOKI_TRACE_FILTER_DEFAULT	(LOKI_TRACE_FILTER_SKIP_LPM | LOKI_TRACE_FILTER_SKIP_PSCI)
+
+/* Control flags (x4 in TRACE_CTRL) */
+#define LOKI_EL3_FLAG_RESET_RING	(1U << 0)
+#define LOKI_EL3_FLAG_ALLOW_OS_CTRL	(1U << 1)
+
+/* Per-record flags in struct loki_smc_rec.flags */
+#define LOKI_SMC_FLAG_VALID		(1U << 0)
+#define LOKI_SMC_FLAG_OS_STAGE		(1U << 1)
+#define LOKI_SMC_FLAG_NORMAL_WORLD	(1U << 2)	/* 1 = normal world (NS), 0 = secure world */
+#define LOKI_SMC_FLAG_EARLY		(1U << 3)	/* record is in the early ring */
+
+/* SMC trace ring ("SMCL") */
+#define LOKI_EL3_RING_MAGIC		0x4C434D53U	/* "SMCL" */
+#define LOKI_EL3_RING_VERSION		1U
+#define LOKI_EL3_RING_HDR_SIZE		64U
+#define LOKI_EL3_RING_REC_SIZE		64U
+
+/* Ring layout: 1 MiB total.
+ *   Early ring: 64 KiB at ring base. 1024 records. Frozen after early boot.
+ *   Continuous ring: 960 KiB at ring base + 64 KiB. 15360 records. Circular.
+ * The split is the point: early is frozen so firmware loading SMCs are
+ * never overwritten; continuous is circular so it always shows recent SMCs.
+ */
+#define LOKI_EL3_RING_SIZE		0x00100000U	/* 1 MiB total */
+#define LOKI_EL3_EARLY_SIZE		0x00010000U	/* 64 KiB early */
+#define LOKI_EL3_EARLY_CAPACITY		((LOKI_EL3_EARLY_SIZE - LOKI_EL3_RING_HDR_SIZE) / LOKI_EL3_RING_REC_SIZE)
+#define LOKI_EL3_CONT_OFF		LOKI_EL3_EARLY_SIZE	/* continuous ring offset in the 1 MiB */
+#define LOKI_EL3_CONT_SIZE		(LOKI_EL3_RING_SIZE - LOKI_EL3_EARLY_SIZE)	/* 960 KiB */
+#define LOKI_EL3_CONT_CAPACITY		((LOKI_EL3_CONT_SIZE - LOKI_EL3_RING_HDR_SIZE) / LOKI_EL3_RING_REC_SIZE)
+
+/* FID that signals the kernel is booting (chainload). When the hook sees
+ * this FID, early boot is over and the early ring freezes. */
+#define LOKI_EL3_FID_KERNEL_BOOT64	0xC2000115U
+#define LOKI_EL3_FID_KERNEL_BOOT32	0x82000115U
+
+#ifndef __ASSEMBLER__
+
+struct loki_smc_ring_hdr {
+	uint32_t magic;		/* "SMCL" */
+	uint32_t version;
+	uint32_t capacity;
+	uint32_t rec_size;
+	uint64_t write_seq;
+	uint32_t filter_mask;
+	uint32_t flags;
+	uint64_t boot_cntpct;
+	uint32_t reserved[6];
+};
+_Static_assert(sizeof(struct loki_smc_ring_hdr) == LOKI_EL3_RING_HDR_SIZE,
+	       "loki_smc_ring_hdr must be 64 B");
+
+struct loki_smc_rec {
+	uint64_t cntpct;
+	uint32_t fid;
+	uint16_t cpu;
+	uint16_t flags;
+	uint64_t a1;
+	uint64_t a2;
+	uint64_t a3;
+	uint64_t a4;
+	uint64_t r0;
+	uint64_t r1;
+};
+_Static_assert(sizeof(struct loki_smc_rec) == LOKI_EL3_RING_REC_SIZE,
+	       "loki_smc_rec must be 64 B");
+
+#endif /* !__ASSEMBLER__ */
+#endif /* LOKI_SEC_EL3_ABI_H */
