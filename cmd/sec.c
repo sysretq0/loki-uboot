@@ -18,6 +18,15 @@
  * The hook is installed by bl2_ext at BL31 load time. This command
  * only talks to it via SMCs. If the hook is not present, all
  * subcommands except status report an error.
+ *
+ * Two levels of gating. First, compile time: the hook, the
+ * U-Boot sec client, and this command only exist when sec was
+ * built in (CONFIG_LOKI_SEC=y). An image built without sec has
+ * no hook and no sec command. Second, runtime: sec on/off/toggle
+ * change the persistent tracing config (in the `para` partition)
+ * for the NEXT boot. Tracing only runs when the config says so
+ * and the hook was built in. The config cannot install a hook
+ * that was not built in.
  */
 #include <command.h>
 #include <errno.h>

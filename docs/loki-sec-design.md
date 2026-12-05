@@ -145,6 +145,49 @@ the menu, and early SMCs are captured when enabled.
 The mechanism that makes that possible is the bl2_ext
 patch plus the boot_para flag.
 
+### Compile-time gating (CONFIG_LOKI_SEC)
+
+Sec is gated at compile time, not at boot time. The
+option is CONFIG_LOKI_SEC (loki/Kconfig, default y).
+
+- When CONFIG_LOKI_SEC=y (the default), the EL3 hook
+  is built, the packer injects it into bl2_ext, and
+  U-Boot gains the sec client and the sec command.
+  bl2_ext installs the hook on every boot. The hook is
+  present on every boot, but tracing is off unless the
+  persistent config enables it.
+- When CONFIG_LOKI_SEC=n, no sec code is built at all:
+  no EL3 hook, no bl2_ext patcher, no U-Boot sec
+  client, no sec command, and no SMC ring reservation
+  in the DT. The packed image has no Loki firmware
+  running in EL3. bl2_ext is left unpatched; its hook
+  site bytes are exactly stock. The phone boots exactly
+  as stock, except for the stub's intercept check.
+
+This is what preserves the intercept rule at the image
+level. The stub already guarantees U-Boot never runs
+without Vol Down held. Compile-time gating guarantees
+no Loki firmware runs in EL3 unless the image was
+built with sec. An image built without sec has nothing
+in EL3 to run.
+
+Known limitation, documented, not hidden: when sec IS
+built in, bl2_ext installs the hook on every boot,
+because bl2_ext runs before LK and before the stub
+checks Vol Down, and it cannot check the key. The
+hook is dormant when tracing is off (it checks the
+FID and resumes to the stock handler), but it is
+present. There is no boot_para gating in bl2_ext;
+bl2_ext does not read the `para` partition. The
+`para` config controls tracing, not installation.
+Installation is controlled by compile-time config.
+
+Verified both ways. Enabled build: hook installed,
+verify passes. Disabled build: sec command absent,
+menu says sec is not built in, verify says EL3 hook
+not installed, and the bl2_ext hook site bytes are
+exactly stock.
+
 ### Toggle by menu, persistent via boot_para
 
 - Sec tracing is ONLY enabled if toggled by the menu

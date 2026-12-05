@@ -8,8 +8,15 @@ commits dd35935be96 through 6d484a32fe5, plus fixes
 unimplemented ABI commands), f35dd28df1c (sec ring dumps
 early + continuous, NS filter). Full build + pack +
 verify passes. Latest packed image SHA
-2982f12c5ef7f5d2c8d54822efc0701bfc1c9445d09f4e05af1a8aa0358bc7ed.
+87d5de2578ee713d2f0c4066dd3b157c6753b0c625dbde1c71c08ec3d74e38b4.
 NOT flashed. The user will test.
+
+Compile-time gating: CONFIG_LOKI_SEC (default y). When
+set, sec is built and installed as above. When not set,
+no sec code is built, bl2_ext is left unpatched (hook
+site bytes exactly stock), the sec command is absent,
+and the menu says sec is not built in. Verified both
+ways; the disabled build packs and verifies cleanly.
 
 To test:
 - Flash the image to `lk_b` by SSH (phone in mainline, SSH works).
