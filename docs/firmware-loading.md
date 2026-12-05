@@ -435,10 +435,8 @@ exists for them in this binary.
 
 ## U-Boot implementation (2026-12-06)
 
-Code: `board/mediatek/mt6789/firmware.c` + `firmware.h`.
-Wiring: `loki_fw_load_all()` is called from
-`boot_android_normal()` in `boot/bootmeth_android.c`,
-after the DTBO overlay and before `bootm_boot_start()`.
+Code: `board/mediatek/mt6789/firmware.c` + `firmware.h`,
+trampoline `board/mediatek/mt6789/fw_trampoline.S`.
 DT fixups (`loki_fw_dt_setup()`) run in `ft_board_setup()`
 in `board/mediatek/mt6789/mt6789.c`.
 
@@ -447,12 +445,52 @@ DPM, modem, then the late EMIMPU calls. Consys carveouts
 are DT fixup and run later, in `ft_board_setup`, when the
 kernel DT is prepared.
 
-Only on the Android path. U-Boot runs only when Vol Down
-is held (the intercept); the mainline path never calls
-`boot_android_normal`. A stealth boot goes to stock LK,
-which loads the firmware itself. A missing partition or
-image fails the boot loudly, before the kernel starts
-without its firmware. Nothing is silent or optional.
+### Exception level split (2026-12-06)
+
+U-Boot runs at EL2, but the firmware SMCs only accept
+EL1h. The first implementation ran the SMCs from EL2,
+so ATF rejected them and the firmware never started.
+The kernel is booted at EL1, so it cannot load the
+firmware either. The work is split across the EL drop:
+
+- **EL2 phase** (`loki_fw_load_all`): partition reads,
+  SRAM copies, info words, register pokes, MTCMOS.
+  No SMCs. Runs in `do_bootm_linux`
+  (`arch/arm/lib/bootm.c`), via the weak hook
+  `loki_fw_boot_load`, before `boot_jump_linux()`,
+  for every real Linux boot, not FAKE_GO dry runs.
+  The slot comes from the `android_slot` env var, set
+  by `ab_select` in `menucmd`. A missing slot env var
+  skips the loads with a warning.
+- **EL1h phase** (`loki_fw_start`): only the SMCs, in
+  the hardware-proven order. Runs from the EL1
+  trampoline after the drop, before the kernel entry.
+  `switch_to_el1` passes `loki_fw_el1_entry` (weak,
+  returns the kernel entry on other boards) as the
+  entry to `armv8_switch_to_el1`. If the loads ran,
+  it stashes the kernel entry in `loki_fw_kernel_ep`
+  and returns the trampoline, which calls
+  `loki_fw_start` and then jumps to the kernel with
+  x0 = FDT, x1-x3 = 0. If the start fails, the
+  trampoline hangs; there is no EL2 to return to.
+  `armv8_switch_to_el1()` is `__noreturn`, so the
+  firmware loading must be the last thing done
+  before jumping to the kernel, in the EL1 context.
+
+U-Boot drops to EL1 before booting the kernel
+(`CONFIG_ARMV8_SWITCH_TO_EL1`), like stock U-Boot.
+
+Runs on **both** boot paths: Android and mainline.
+Both go through `do_bootm_linux`. The firmware is
+hardware firmware; it needs to be running for the
+hardware to work, regardless of the kernel. The
+mainline kernel does not load it itself. A stealth
+boot goes to stock LK, which loads the firmware
+itself. A missing partition or image fails the boot
+loudly, before the kernel starts without its
+firmware. Nothing is silent or optional. UEFI boot
+does not go through `do_bootm_linux`, so it gets no
+firmware loading; that path is out of scope.
 
 The SMC helper reuses U-Boot's `smc_call` (the same
 mechanism `sec.c` uses). No new SMC caller was written.

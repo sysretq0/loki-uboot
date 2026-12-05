@@ -62,6 +62,21 @@ DPM, modem, consys carveouts, wiring, docs. Image SHA
 changes — do not trust a SHA from this TODO, read it
 from the build).
 
+EL fix 2026-12-06: the first implementation ran the SMCs
+from EL2, but the firmware SMCs only accept EL1h, so ATF
+rejected them and the firmware never started. Fixed in 3
+commits on top of the implementation. U-Boot now drops to
+EL1 before booting the kernel (CONFIG_ARMV8_SWITCH_TO_EL1).
+The loads are split: EL2 phase (loki_fw_load_all, partition
+reads, SRAM copies, register pokes) runs in do_bootm_linux
+before the EL drop, for both Android and mainline boots;
+EL1h phase (loki_fw_start, only the SMCs) runs from the
+EL1 trampoline (board/mediatek/mt6789/fw_trampoline.S)
+after the drop, before the kernel entry. The kernel is
+booted at EL1, so it cannot load the firmware either. The
+old boot_android_normal call is removed. Image SHA
+e3a28846d54b3957fd6c3502b22a8b31b2b4020285a999975f076a44f9f07941.
+
 Implemented:
 - Shared loader helper: replicates LK `0x50F5BAAC`
   (partition resolve, 512-byte header, container magic
