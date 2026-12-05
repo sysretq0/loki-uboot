@@ -80,4 +80,20 @@ const char *loki_fw_spm_version(void);
  */
 int loki_fw_load_dpm(const char *slot);
 
+/*
+ * loki_fw_load_modem - load the modem firmware.
+ *
+ * Loads md1rom, md1dsp, md1drdi from the slotted `md1img`
+ * partition (slot is "_a" or "_b") into the modem region, does
+ * the MTCMOS power-on, and issues the CCCI SMC 0xC200040B
+ * sequence in the hardware-proven order: sub 1, sub 2, sub 3
+ * (region table), sub 0xC, EMIMPU setup, sub 8, sub 6 (release).
+ * Returns 0 or a negative errno. Fails loudly.
+ *
+ * Image placement is inferred from the trace (see the comment at
+ * MD_MD1ROM_ADDR), not proven from the md1rom CHECK_HEADER. If
+ * the modem does not come up, the placement is the first suspect.
+ */
+int loki_fw_load_modem(const char *slot);
+
 #endif /* __MT6789_FIRMWARE_H */

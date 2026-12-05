@@ -690,3 +690,185 @@ out_free:
 	free(staging);
 	return ret;
 }
+
+/*
+ * Modem, stock LK platform_load_modem 0x50F1C724, via
+ * load_soc_modem_image_only 0x50F1C908 and load_image_by_name
+ * 0x50F1CE18. Hardware-proven by the SMC trace,
+ * docs/firmware-loading.md.
+ */
+#define MD_MEM_BASE		0x8C000000UL	/* md_mem_usage, 512 MiB */
+#define MD_MEM_SIZE		0x20000000UL
+#define MD_REGION_SIZE		0x2000000UL	/* 32 MiB per region */
+#define MD_SMEM_BASE		0xDC000000UL	/* AP-MD shared memory */
+#define MD_CCCI_SMC_FID	0xC200040BU
+#define MD_MTCMOS_BASE		0x10006000UL
+#define MD_MTCMOS_SET_BASE	0x10006008UL
+
+/*
+ * Image placement. The modem loader loads the three images at
+ * md_mem_usage_base + offsets taken from the md1rom CHECK_HEADER
+ * region table (LK 0x50F1CEE4/0x50F1DC98). The CHECK_HEADER was
+ * not decoded. The placement here is inferred from the hardware
+ * trace: the sub 3 SMCs register 32 MiB regions at 0x8E000000,
+ * 0x90000000, 0x92000000, ... (indices 0-7, then 4-7 again), and
+ * each load image fits inside one 32 MiB region (md1rom 20.8 MiB,
+ * md1dsp 6.8 MiB, md1drdi 0.5 MiB). The three images go at the
+ * first three region bases: md1rom at 0x8E000000, md1dsp at
+ * 0x90000000, md1drdi at 0x92000000. The sub 0xC arg 0x8E810000
+ * lands inside md1rom at that placement, which supports it. This
+ * is the best-supported reading, but it is NOT proven from the
+ * CHECK_HEADER. If the modem does not come up, the placement is
+ * the first suspect.
+ */
+#define MD_MD1ROM_ADDR		0x8E000000UL
+#define MD_MD1DSP_ADDR		0x90000000UL
+#define MD_MD1DRDI_ADDR	0x92000000UL
+
+/* Sub 3 region table, exact args from the trace, SEQ 75-86. */
+static const struct {
+	u64 addr;
+	u64 idx;
+} md_regions[] = {
+	{ 0x8E000000, 0 }, { 0x90000000, 1 }, { 0x92000000, 2 },
+	{ 0x94000000, 3 }, { 0x96000000, 4 }, { 0x98000000, 5 },
+	{ 0x9A000000, 6 }, { 0x9C000000, 7 },
+	{ 0x8C000000, 4 }, { 0x8E000000, 5 }, { 0x90000000, 6 },
+	{ 0x92000000, 7 },
+};
+
+/*
+ * EMIMPU table for the modem regions, exact args from the trace,
+ * SEQ 88-109. Two calls per region: the first has the 0x1000000
+ * bit set in the size arg, the second does not, and the
+ * permission word differs. The EMIMPU SMC semantics are ATF-side
+ * and unproven; these args are replayed exactly.
+ */
+static const struct {
+	u64 addr;
+	u64 size;
+	u64 perm;
+} md_emimpu[] = {
+	{ 0x0a00dc00, 0x0100dd3f, 0xb6db6d },
+	{ 0x0a00dc00, 0x0000dd3f, 0x96db65 },
+	{ 0x0b00e320, 0x0100e38b, 0xb6db6d },
+	{ 0x0b00e320, 0x0000e38b, 0x96db65 },
+	{ 0x0c00e38b, 0x0100e400, 0xb6db6d },
+	{ 0x0c00e38b, 0x0000e400, 0x16db45 },
+	{ 0x0d00e140, 0x0100e144, 0xb6db6d },
+	{ 0x0d00e140, 0x0000e144, 0x96db45 },
+	{ 0x0e00e064, 0x0100e144, 0xb6db6d },
+	{ 0x0e00e064, 0x0000e144, 0x16db45 },
+	{ 0x0f00de80, 0x0100e064, 0xb6db6d },
+	{ 0x0f00de80, 0x0000e064, 0x96db45 },
+	{ 0x1000ddc0, 0x0100de03, 0xb6db6d },
+	{ 0x1000ddc0, 0x0000de03, 0x16db65 },
+	{ 0x1600e320, 0x0100e400, 0xb6db6d },
+	{ 0x1600e320, 0x0000e400, 0x16db45 },
+	{ 0x17008d60, 0x01008d64, 0xb6db6d },
+	{ 0x17008d60, 0x00008d64, 0x16da04 },
+	{ 0x18008c00, 0x01008d6a, 0xb6da2d },
+	{ 0x18008c00, 0x00008d6a, 0x16db40 },
+	{ 0x19008e00, 0x01008ee1, 0xb6db6d },
+	{ 0x19008e00, 0x00008ee1, 0x16d140 },
+};
+
+int loki_fw_load_modem(const char *slot)
+{
+	char part[16];
+	int rom_size, dsp_size, drdi_size;
+	u64 out0, out1;
+	unsigned int i;
+	int ret;
+
+	fw_part_name(part, sizeof(part), "md1img", slot);
+
+	/*
+	 * The md_mem_usage window is deliberately unmapped in
+	 * U-Boot's mem_map. Map it now, as Normal memory, so the
+	 * images can be written.
+	 */
+	mmu_map_region(MD_MEM_BASE, MD_MEM_SIZE, false);
+
+	/* Load the three images. LK 0x50F1C908, table 0x50F810F0:
+	 * md1rom (type 1), md1dsp (type 2), md1drdi (type 4). */
+	rom_size = loki_fw_load(part, "md1rom", (void *)MD_MD1ROM_ADDR,
+				MD_REGION_SIZE);
+	if (rom_size < 0)
+		return rom_size;
+	flush_dcache_range(MD_MD1ROM_ADDR, MD_MD1ROM_ADDR + rom_size);
+	dsp_size = loki_fw_load(part, "md1dsp", (void *)MD_MD1DSP_ADDR,
+				MD_REGION_SIZE);
+	if (dsp_size < 0)
+		return dsp_size;
+	flush_dcache_range(MD_MD1DSP_ADDR, MD_MD1DSP_ADDR + dsp_size);
+	drdi_size = loki_fw_load(part, "md1drdi", (void *)MD_MD1DRDI_ADDR,
+				 MD_REGION_SIZE);
+	if (drdi_size < 0)
+		return drdi_size;
+	flush_dcache_range(MD_MD1DRDI_ADDR, MD_MD1DRDI_ADDR + drdi_size);
+
+	/*
+	 * MTCMOS power-on. LK ccci_md_power_on 0x50F5E390: write
+	 * 0x0B160001 to 0x10006000, then set bit 0x200000 in
+	 * 0x10006008.
+	 */
+	writel(0x0B160001, MD_MTCMOS_BASE);
+	writel(readl(MD_MTCMOS_SET_BASE) | 0x200000, MD_MTCMOS_SET_BASE);
+
+	/* Sub 1: AP-MD shared memory base. Trace SEQ 73. */
+	ret = fw_smc_check(MD_CCCI_SMC_FID, 1, MD_SMEM_BASE, 0, 0,
+			   "modem sub 1");
+	if (ret)
+		return ret;
+
+	/*
+	 * Sub 2. Trace SEQ 74. This one legitimately returns a
+	 * nonzero handle in r0 (0x761d474 on hardware), so do not
+	 * fail on it. Log it.
+	 */
+	ret = fw_smc(MD_CCCI_SMC_FID, 2, MD_SMEM_BASE, 0, 0, &out0,
+		     &out1);
+	log_info("LOKI FW: modem sub 2 returned 0x%llx 0x%llx\n",
+		 out0, out1);
+
+	/* Sub 3: register the modem regions. Trace SEQ 75-86. */
+	for (i = 0; i < ARRAY_SIZE(md_regions); i++) {
+		ret = fw_smc_check(MD_CCCI_SMC_FID, 3, md_regions[i].addr,
+				   0, md_regions[i].idx, "modem sub 3");
+		if (ret)
+			return ret;
+	}
+
+	/* Sub 0xC. Trace SEQ 87. */
+	ret = fw_smc_check(MD_CCCI_SMC_FID, 0xC, 0, 0x8E810000, 0,
+			   "modem sub 0xC");
+	if (ret)
+		return ret;
+
+	/* EMIMPU region setup. Trace SEQ 88-109. */
+	for (i = 0; i < ARRAY_SIZE(md_emimpu); i++) {
+		ret = fw_smc_check(EMIMPU_SMC_FID, 0, md_emimpu[i].addr,
+				   md_emimpu[i].size, md_emimpu[i].perm,
+				   "modem EMIMPU");
+		if (ret)
+			return ret;
+	}
+
+	/* Sub 8. Trace SEQ 110. */
+	ret = fw_smc_check(MD_CCCI_SMC_FID, 8, 0, 0, 0, "modem sub 8");
+	if (ret)
+		return ret;
+
+	/*
+	 * Sub 6 with args (6, 1): release/start the modem.
+	 * LK ccci_let_md_go 0x50F1EC70. Trace SEQ 111.
+	 */
+	ret = fw_smc_check(MD_CCCI_SMC_FID, 6, 1, 0, 0, "modem sub 6");
+	if (ret)
+		return ret;
+
+	log_info("LOKI FW: modem loaded (md1rom %d, md1dsp %d, md1drdi %d bytes)\n",
+		 rom_size, dsp_size, drdi_size);
+	return 0;
+}
