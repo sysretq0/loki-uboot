@@ -95,6 +95,41 @@ int board_fix_fdt(void *rw_fdt_blob)
 	return 0;
 }
 
+/*
+ * ft_board_setup - reserve the Loki sec SMC ring in the kernel DT.
+ *
+ * The 1 MiB ring (see sec.h) must not be overwritten by the kernel.
+ * Add it as a no-map reserved-memory node. The ring base is provisional
+ * (see loki/sec/targets/mt6789/target_config.h). If the base changes,
+ * sec.h must change with it.
+ */
+int ft_board_setup(void *blob, struct bd_info *bd)
+{
+	int parent, node;
+	fdt32_t reg[4];
+
+	(void)bd;
+
+	parent = fdt_find_or_add_subnode(blob, 0, "reserved-memory");
+	if (parent < 0)
+		return parent;
+	fdt_setprop_u32(blob, parent, "#address-cells", 2);
+	fdt_setprop_u32(blob, parent, "#size-cells", 2);
+	fdt_setprop_empty(blob, parent, "ranges");
+
+	node = fdt_add_subnode(blob, parent, "loki-sec-ring");
+	if (node < 0)
+		return node;
+	reg[0] = cpu_to_fdt32(0);
+	reg[1] = cpu_to_fdt32((u32)LOKI_SEC_RING_PHYS);
+	reg[2] = cpu_to_fdt32(0);
+	reg[3] = cpu_to_fdt32(LOKI_SEC_RING_SIZE);
+	fdt_setprop(blob, node, "reg", reg, sizeof(reg));
+	fdt_setprop_empty(blob, node, "no-map");
+
+	return 0;
+}
+
 int board_init(void)
 {
 	struct udevice *dev;
