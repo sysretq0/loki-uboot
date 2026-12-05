@@ -1,0 +1,272 @@
+# Loki sec — EL3 design (new U-Boot fork)
+
+Status: design doc. Step 1 of the sec implementation.
+Nothing here is implemented yet. This doc records what old
+Loki did, what the new design is, and what is still
+unproven.
+
+## What Loki sec is
+
+Loki sec is a custom EL3 layer. It runs in BL31 (ARM
+Trusted Firmware), at EL3, the most capable exception
+level. It does not replace BL31. It hooks into BL31 and
+adds Loki's own behavior on top.
+
+The first thing sec does is SMC tracking. Start with EL3
+plus the SMC tracer only. Do not build the full Stage-2
+extension yet.
+
+## What old Loki did (review)
+
+Sources read: `~/workspace/projects/loki/payload/sec/`
+and `~/workspace/projects/loki-bootloader/payload/sec/`.
+Both private. Read only. Not modified.
+
+### The hook
+
+Old Loki sec is a BL31 hook, Stage-1 EL3.
+
+- It patches BL31's SiP SMC handler entry
+  (`sip_smc_handler`) to jump to Loki's hook first.
+- The hook checks the SMC function ID (FID). If it is
+  Loki's own private SiP FID (`0xC2000FF0` 64-bit /
+  `0x82000FF0` 32-bit), it handles the command itself.
+  Otherwise it resumes to the stock BL31 handler.
+- Loki's own commands, via that FID, include: PING,
+  TRACE_CTRL, TRACE_STATUS, READ_RING, EMIMPU_SET,
+  HYP_CTRL, HYP_WRITE, SEC_DUMP, STAGE_COPY, EXT_LOAD,
+  and Stage-2 commands (FW_MAP_DUMP, DEVAPC_SET,
+  SEC_PEEK, TEE_SCAN, etc.).
+- The hook is small. It fits in the BL31 RX tail budget,
+  2 KiB (0x800).
+
+### The SMC tracer
+
+- The tracer records SMCs into a ring buffer in DRAM.
+- Each record is 64 bytes: cntpct, FID, CPU, flags,
+  a1, a2, a3, a4, r0, r1. (See `el3_abi.h`,
+  `struct loki_smc_rec`.)
+- The ring is mapped via BL31's dynamic mmap
+  (`mmap_add_dynamic_region`). The tracer has a filter
+  mask and an enable flag, controlled via TRACE_CTRL.
+- The old tracer already recorded a secure-world flag:
+  `LOKI_SMC_FLAG_SECURE_WORLD` (bit 2), set from the
+  universal tap's `is_sec` calculation. The new design
+  keeps this, as the NS bit.
+- Old ring: 384 KiB at 0xBFF40000, inside the
+  atf-log-reserved region. Header 64 bytes, magic "SMCL".
+
+### How the hook is installed (proven, and it matters)
+
+This is the key finding. The hook is installed by
+**bl2_ext**, at BL31 load time, before BL31 starts.
+It is NOT installed by U-Boot or by the LK payload at
+runtime.
+
+- `bl2_ext` is a MediaTek bootloader stage that runs
+  before BL31, at EL3. It loads BL31 into memory.
+- Old Loki patched `bl2_ext` with a hook
+  (`bl2_ext_hook.S`). That hook runs when bl2_ext loads
+  BL31.
+- The bl2_ext hook checks the BL31 image in memory for
+  the expected opcodes at the SIP entry (offset 0x0f880,
+  expect `sub sp, sp, #0x70` = 0xd101c3ff) and at the
+  SIP call site (offset 0x040fc, expect `blr x15` =
+  0xd63f01e0). Fail-closed: if the opcodes do not match,
+  it does nothing.
+- It copies the BL31 hook blob into the RX tail at
+  offset 0x20800. It zeros the state at offset 0x30800.
+- It patches the SIP entry with a B to the hook
+  (0x140043e0). It patches the SIP call site with a BL
+  to the hook's trace trampoline (0x940071c2).
+- It cleans the dcache, then returns to bl2_ext's stock
+  target. BL31 then starts with the hook already in place.
+
+### BL31 addresses (MT6789, BL31 v2.4 at 0x48200000)
+
+From old Loki `payload/el3/targets/mt6789/target_config.h`.
+These are hardware-verified for Advan X1 v4/v5, BL31 v2.4.
+Inherited, not re-proven in the new fork yet.
+
+- SIP handler resume: 0x4820f884
+- mmap_add_dynamic_region: 0x4820bba0
+- mmap_remove_dynamic_region: 0x4820c16c
+- emimpu_set: 0x4821786c
+- kernel_booted_flag: 0x48243e10
+- state addr: 0x48230800
+- VBAR: 0x4821f800
+- SIP entry offset: 0x0f880 (VA 0x4820f880)
+- SIP call offset: 0x040fc (VA 0x482040fc, `blr x15`)
+- Hook dst offset: 0x20800 (VA 0x48220800)
+- State offset: 0x30800 (VA 0x48230800)
+- Hook budget: 0x800 (2 KiB)
+- Stage-2 ext base: 0x48300000 (256 KiB RX), data at
+  0x48340000 (64 KiB RW). Not implemented now.
+
+### The old weakness
+
+The old SMC tracer missed early SMCs, even though those
+are the most important ones (SCP, SPM, modem firmware
+loading SMCs).
+
+Why: the ring was mapped lazily, on first use
+(`map_ring_only`, called from TRACE_CTRL or from the
+first log call), and tracing was gated by an enable flag
+(`trace_enabled`). SMCs that happened before the ring
+was mapped, or before tracing was enabled, were lost.
+
+## The new design
+
+### Install path (the constraint)
+
+U-Boot runs at EL1, non-secure. BL31 runs at EL3.
+BL31's code is in secure RX memory. U-Boot cannot patch
+it at runtime. A non-secure write to the BL31 region is
+blocked by the memory protection.
+
+Therefore the hook install is a **pack-time** step, not
+a U-Boot runtime step. The packer patches bl2_ext (as
+old Loki did) so that bl2_ext installs the hook when it
+loads BL31. The hook is present on every boot, but
+tracing is off unless enabled. This is the only proven
+way to install the hook.
+
+What "U-Boot installs sec" means in this design:
+- The packer installs the hook (via the bl2_ext patch).
+- U-Boot loads the sec runtime state, enables tracing
+  (if boot_para says so), reserves the ring in the DT,
+  and provides the menu toggle and the ring reader.
+- U-Boot does NOT patch BL31 code at runtime. It talks
+  to the already-installed hook via SMCs (private FID).
+
+This is a clarification of the task wording, not a
+change to the intent. The intent is: sec is opt-in via
+the menu, and early SMCs are captured when enabled.
+The mechanism that makes that possible is the bl2_ext
+patch plus the boot_para flag.
+
+### Toggle by menu, persistent via boot_para
+
+- Sec tracing is ONLY enabled if toggled by the menu
+  (Loki Firmware entry). Not enabled by default.
+- The toggle writes a flag to boot_para (persistent
+  config, in the vfat boot_linux image). boot_para is
+  the planned runtime config store.
+- On the next boot, U-Boot reads boot_para early, sees
+  sec is enabled, and issues an SMC to the hook to
+  enable tracing, before firmware loading. So the early
+  SMCs are captured on the next boot.
+- The menu entry also reads the ring, so the user can
+  see the SMCs that happened during boot.
+
+### Ring layout (agreed)
+
+Total: 1 MiB. Split into early and continuous.
+
+- Record size: 64 bytes. FID, three arguments (x1-x3),
+  return value, timestamp (cntpct), flags. The flags
+  field has an NS bit: 1 for normal world (EL1/EL2,
+  U-Boot/kernel), 0 for secure world (EL3/Secure EL1,
+  TEE). The hook reads SCR_EL3.NS to determine the
+  source. This differentiates secure vs normal world
+  SMCs, so the reader can filter.
+- Early ring: 64 KiB, 1024 records. Written during
+  early boot, then frozen. It holds the firmware loading
+  SMCs (SCP, SPM, modem) and other early boot SMCs.
+  It is never overwritten.
+- Continuous ring: 960 KiB, 15360 records. Circular.
+  Always recording. Overwrites the oldest entries when
+  it fills. Holds a large window of recent SMCs.
+- Total: 64 KiB + 960 KiB = 1 MiB.
+- The ring lives in DRAM. U-Boot must reserve it in the
+  DT, as a reserved-memory node, before the kernel boots,
+  so the kernel does not overwrite it.
+- Ring address: not decided yet. The old ring was at
+  0xBFF40000, 384 KiB, inside the atf-log-reserved
+  region. The new 1 MiB ring needs a region the kernel
+  will not use. The choice must be documented with a
+  reason. It is an open item, see below.
+
+### What sec does, in order
+
+1. **Pack-time:** packer patches bl2_ext to install the
+   Stage-1 hook into BL31's RX tail. Hook binary lives
+   in the `loki_sec` subpartition, and the packer embeds
+   it in the bl2_ext patch (as old Loki did with
+   `.incbin`), or the bl2_ext patch loads it from the
+   subpartition. The exact embedding is an open item.
+2. **Boot, BL31 load:** bl2_ext installs the hook,
+   BL31 starts with the hook in place. Tracing is off.
+3. **Boot, U-Boot early:** U-Boot reads boot_para. If
+   sec is enabled, U-Boot issues an SMC (private FID,
+   TRACE_CTRL, enable=1) to the hook. The hook maps the
+   ring (1 MiB, at the reserved address) and enables
+   tracing. This happens before firmware loading, so
+   the early SMCs are captured.
+4. **Boot, firmware loading:** U-Boot loads SCP, SPM,
+   DPM, modem. Each issues SMCs. The hook records them
+   in the early ring.
+5. **Boot, kernel:** U-Boot reserves the ring in the DT
+   (reserved-memory node). The kernel does not overwrite
+   it. The hook keeps recording into the continuous ring.
+6. **Menu:** the Loki Firmware entry toggles sec (writes
+   boot_para for the next boot) and reads the ring (shows
+   the SMCs).
+
+### What is NOT implemented now
+
+- Stage-2 EL3 extension (FW_MAP_DUMP, DEVAPC_SET,
+  SEC_PEEK, TEE_SCAN, SPM snapshot). Later, loaded on
+  demand via the Loki Firmware entry, after the hook is
+  installed.
+- Loki hyp (EL2) and Loki init (EL1). Later phases.
+- The full boot_para format. Only the sec enable flag
+  is needed now. The rest of boot_para is a later phase.
+
+## Open / unproven items
+
+1. **Ring address.** Where does the 1 MiB ring live?
+   The old ring was 0xBFF40000, 384 KiB, in the
+   atf-log-reserved region. A 1 MiB ring does not fit
+   in the same 384 KiB slot. The new address must be a
+   region the kernel will not allocate, and must be
+   mappable by BL31's dynamic mmap. The choice needs a
+   memory-map check on the phone (via /proc/iomem) and
+   a reason. Not decided yet.
+2. **bl2_ext patch in the new packer.** The new fork's
+   packer (`scripts/loki-tools/pack.py`) currently only
+   handles the `loki` subpartition and the LK target_init
+   hook. It does not patch bl2_ext. Adding the bl2_ext
+   patch is a packer change. The exact patch (which
+   bytes, where in the bl2_ext subpartition) must be
+   derived from the stock lk.img, and verified by
+   reading back the patched image. Not done yet.
+3. **How the hook binary gets into the bl2_ext patch.**
+   Old Loki embedded it with `.incbin`. The new fork
+   could do the same (build the hook, embed it in the
+   bl2_ext patch at pack time), or the bl2_ext patch
+   could load it from the `loki_sec` subpartition.
+   The task says sec lives in `loki_sec` and U-Boot
+   loads it. That conflicts with the bl2_ext embedding
+   approach. This needs a decision: either the
+   `loki_sec` subpartition is the source the packer
+   reads at pack time (not U-Boot at runtime), or there
+   is a different install mechanism. This is the main
+   open design question.
+4. **boot_para format and location.** boot_para is the
+   planned runtime config in the vfat boot_linux image.
+   The exact layout, and how U-Boot reads/writes it,
+   is not designed yet. Only the sec enable flag is
+   needed for this work. The full format is a later
+   phase.
+5. **BL31 addresses.** The addresses above are inherited
+   from old Loki, verified for Advan X1 v4/v5, BL31 v2.4.
+   They are not re-proven in the new fork. The packer
+   must verify the expected opcodes at the SIP entry and
+   SIP call site before patching (fail-closed, as old
+   Loki did). If the opcodes do not match, the patch
+   must not be applied.
+6. **Does the kernel overwrite the ring?** The DT
+   reserved-memory node is supposed to prevent it. This
+   needs verification on hardware after implementation.
+   Not proven yet.
