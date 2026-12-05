@@ -1,0 +1,214 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * board/mediatek/mt6789/sec.c — Loki sec (EL3) U-Boot client.
+ *
+ * See sec.h. The hook is installed by bl2_ext at BL31 load time.
+ * This file only talks to it via SMCs, manages the persistent config
+ * in the `para` partition, and enables tracing early when configured.
+ */
+#include <blk.h>
+#include <errno.h>
+#include <log.h>
+#include <malloc.h>
+#include <part.h>
+#include <u-boot/crc.h>
+#include <asm/ptrace.h>
+#include <asm/system.h>
+#include <linux/string.h>
+#include "sec.h"
+
+/* Loki EL3 commands, from loki/sec/el3_abi.h. Must match. */
+#define LOKI_EL3_SIP_FID64		0xC2000FF0U
+#define LOKI_EL3_CMD_PING		0U
+#define LOKI_EL3_CMD_TRACE_CTRL		1U
+#define LOKI_EL3_CMD_TRACE_STATUS	2U
+#define LOKI_EL3_CMD_READ_RING		3U
+#define LOKI_EL3_CMD_FREEZE_EARLY	4U
+#define LOKI_EL3_MAGIC			0x4C4F4B49U
+
+/* Default filter: skip the noisy LPM and PSCI SMCs. */
+#define LOKI_SEC_FILTER_DEFAULT		((1U << 0) | (1U << 3))
+
+int loki_sec_smc(u32 cmd, u64 a1, u64 a2, u64 a3,
+		 u64 *out1, u64 *out2, u64 *out3)
+{
+	struct pt_regs regs;
+
+	memset(&regs, 0, sizeof(regs));
+	regs.regs[0] = (u64)LOKI_EL3_SIP_FID64;
+	regs.regs[1] = (u64)cmd;
+	regs.regs[2] = a1;
+	regs.regs[3] = a2;
+	regs.regs[4] = a3;
+	smc_call(&regs);
+	if (out1)
+		*out1 = regs.regs[1];
+	if (out2)
+		*out2 = regs.regs[2];
+	if (out3)
+		*out3 = regs.regs[3];
+	return (int)(s32)regs.regs[0];
+}
+
+int loki_sec_is_present(void)
+{
+	/* PING returns the magic in out[0], which is loki_sec_smc's
+	 * return value. */
+	int rc = loki_sec_smc(LOKI_EL3_CMD_PING, 0, 0, 0, NULL, NULL, NULL);
+	return rc == (int)LOKI_EL3_MAGIC;
+}
+
+int loki_sec_enable(u32 filter_mask)
+{
+	return loki_sec_smc(LOKI_EL3_CMD_TRACE_CTRL, 1, filter_mask, 0,
+			    NULL, NULL, NULL);
+}
+
+int loki_sec_disable(void)
+{
+	return loki_sec_smc(LOKI_EL3_CMD_TRACE_CTRL, 0, 0, 0,
+			    NULL, NULL, NULL);
+}
+
+int loki_sec_status(u32 *status, u64 *write_seq)
+{
+	u64 st = 0, seq = 0;
+	int rc = loki_sec_smc(LOKI_EL3_CMD_TRACE_STATUS, 0, 0, 0,
+			      &st, &seq, NULL);
+	if (rc != 0)
+		return rc;
+	if (status)
+		*status = (u32)st;
+	if (write_seq)
+		*write_seq = seq;
+	return 0;
+}
+
+int loki_sec_ring_read(u64 off, u64 *buf, u32 len)
+{
+	u32 i;
+
+	if ((off & 7ULL) != 0ULL || (len & 7U) != 0U ||
+	    off + len > (u64)LOKI_SEC_RING_SIZE)
+		return -EINVAL;
+	for (i = 0; i < len; i += 24U) {
+		u64 v0 = 0, v1 = 0, v2 = 0;
+		int rc = loki_sec_smc(LOKI_EL3_CMD_READ_RING, off + i, 0, 0,
+				      &v0, &v1, &v2);
+		if (rc != 0)
+			return rc;
+		buf[i / 8U] = v0;
+		buf[i / 8U + 1U] = v1;
+		buf[i / 8U + 2U] = v2;
+	}
+	return 0;
+}
+
+/* Find the `para` partition on scsi 2. Returns 0 on success. */
+static int sec_para_partition(struct blk_desc **desc_out,
+			      struct disk_partition *info)
+{
+	struct blk_desc *desc;
+
+	desc = blk_get_dev("scsi", 2);
+	if (!desc)
+		return -ENODEV;
+	if (blk_dselect_hwpart(desc, 0))
+		return -ENODEV;
+	if (part_get_info_by_name(desc, "para", info) < 0)
+		return -ENODEV;
+	*desc_out = desc;
+	return 0;
+}
+
+int loki_sec_cfg_read(struct loki_sec_cfg *cfg)
+{
+	struct blk_desc *desc;
+	struct disk_partition info;
+	u32 blksz, cnt;
+	void *buf;
+	int ret;
+
+	ret = sec_para_partition(&desc, &info);
+	if (ret)
+		return ret;
+	blksz = desc->blksz;
+	buf = malloc(blksz);
+	if (!buf)
+		return -ENOMEM;
+	cnt = 1;
+	if (blk_dread(desc, info.start, cnt, buf) != cnt) {
+		free(buf);
+		return -EIO;
+	}
+	memcpy(cfg, buf, sizeof(*cfg));
+	free(buf);
+	if (cfg->magic != LOKI_SEC_CFG_MAGIC)
+		return -ENOENT;
+	if (cfg->version != LOKI_SEC_CFG_VERSION)
+		return -ENOENT;
+	if (cfg->crc32 != crc32(0, (const u8 *)cfg, 20))
+		return -ENOENT;
+	return 0;
+}
+
+int loki_sec_cfg_write(const struct loki_sec_cfg *cfg_in)
+{
+	struct blk_desc *desc;
+	struct disk_partition info;
+	struct loki_sec_cfg cfg;
+	u32 blksz;
+	void *buf;
+	int ret;
+
+	ret = sec_para_partition(&desc, &info);
+	if (ret)
+		return ret;
+	blksz = desc->blksz;
+	buf = malloc(blksz);
+	if (!buf)
+		return -ENOMEM;
+	/* Read-modify-write the first block, to preserve the rest. */
+	if (blk_dread(desc, info.start, 1, buf) != 1) {
+		free(buf);
+		return -EIO;
+	}
+	memcpy(&cfg, cfg_in, sizeof(cfg));
+	cfg.magic = LOKI_SEC_CFG_MAGIC;
+	cfg.version = LOKI_SEC_CFG_VERSION;
+	cfg.crc32 = crc32(0, (const u8 *)&cfg, 20);
+	memcpy(buf, &cfg, sizeof(cfg));
+	if (blk_dwrite(desc, info.start, 1, buf) != 1) {
+		free(buf);
+		return -EIO;
+	}
+	free(buf);
+	return 0;
+}
+
+int loki_sec_early_enable(void)
+{
+	struct loki_sec_cfg cfg;
+	int ret;
+
+	ret = loki_sec_cfg_read(&cfg);
+	if (ret == -ENOENT)
+		return 1;	/* no config, sec not enabled */
+	if (ret != 0)
+		return ret;
+	if (!cfg.enabled)
+		return 1;	/* sec not enabled */
+	if (!loki_sec_is_present()) {
+		log_warning("loki sec: enabled in para but hook not present\n");
+		return -ENODEV;
+	}
+	ret = loki_sec_enable(cfg.filter_mask ? cfg.filter_mask :
+			      LOKI_SEC_FILTER_DEFAULT);
+	if (ret != 0) {
+		log_warning("loki sec: enable failed: %d\n", ret);
+		return ret;
+	}
+	log_info("loki sec: tracing enabled (filter 0x%x)\n",
+		 cfg.filter_mask ? cfg.filter_mask : LOKI_SEC_FILTER_DEFAULT);
+	return 0;
+}

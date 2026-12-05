@@ -14,6 +14,7 @@
 #include <asm/arch/mt6789.h>
 #include <asm/io.h>
 #include <linux/libfdt.h>
+#include "sec.h"
 
 /* MT6789 DISP_OVL0 active Layer 0 physical framebuffer address register */
 #define MT6789_OVL0_L0_ADDR	0x14005f40
@@ -123,6 +124,13 @@ int board_late_init(void)
 		else if (CONFIG_IS_ENABLED(SCSI))
 			scsi_scan(true);
 	}
+
+	/* Loki sec: enable tracing early if the persistent config in the
+	 * `para` partition says so. This must run after storage is up
+	 * (so the `para` partition can be read) and before firmware
+	 * loading, so the early SMCs are captured. If sec is not
+	 * enabled, this is a no-op. */
+	loki_sec_early_enable();
 
 	return 0;
 }
