@@ -90,7 +90,18 @@ int button_read_keys(struct input_config *input)
 		if (state_changed) {
 			debug("%s: %d\n", uc_plat->label, code);
 			priv->old_state[i] = state;
-			input_add_keycode(input, code, state);
+			/*
+			 * input_add_keycode() takes a release flag, not
+			 * the button state. BUTTON_ON (1) means pressed,
+			 * BUTTON_OFF (0) means released. Passing state
+			 * directly inverts it: a press was reported as
+			 * a release (no input), and a release was
+			 * reported as a press (input). That is why
+			 * releasing Vol Down, not pressing it,
+			 * interrupted autoboot. Release is true only
+			 * when the button is off.
+			 */
+			input_add_keycode(input, code, state == BUTTON_OFF);
 		}
 		i++;
 	}
