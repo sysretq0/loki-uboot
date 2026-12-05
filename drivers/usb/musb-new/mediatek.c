@@ -22,9 +22,7 @@
 #define USB_L1INTS		0x00a0
 #define USB_L1INTM		0x00a4
 
-#define MUSB_RXTOG		0x0080
 #define MUSB_RXTOGEN		0x0082
-#define MUSB_TXTOG		0x0084
 #define MUSB_TXTOGEN		0x0086
 #define MTK_TOGGLE_EN		0xffff
 
