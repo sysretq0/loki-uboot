@@ -3,9 +3,12 @@
 ## Loki sec (EL3) — implemented, needs hardware test
 
 Docs: `docs/loki-sec-design.md`. Implemented on branch `loki`,
-commits dd35935be96 through 6d484a32fe5. Full build + pack +
+commits dd35935be96 through 6d484a32fe5, plus fixes
+072b496019d (512 KiB ring), 4ac8ba4428e (remove
+unimplemented ABI commands), f35dd28df1c (sec ring dumps
+early + continuous, NS filter). Full build + pack +
 verify passes. Latest packed image SHA
-93837b99228a0065188bce7845f3b4da3326a32f415abda3556bad44973f70b0.
+2982f12c5ef7f5d2c8d54822efc0701bfc1c9445d09f4e05af1a8aa0358bc7ed.
 NOT flashed. The user will test.
 
 To test:

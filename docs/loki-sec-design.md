@@ -218,9 +218,11 @@ Total: 512 KiB. Split into early and continuous.
 ### What is NOT implemented now
 
 - Stage-2 EL3 extension (FW_MAP_DUMP, DEVAPC_SET,
-  SEC_PEEK, TEE_SCAN, SPM snapshot). Later, loaded on
+  SEC_PEEK, SEC_DUMP, CRASH_HOOK_CTRL, SPM_SNAPSHOT,
+  READ_TELEM, TEE_SCAN). Later, loaded on
   demand via the Loki Firmware entry, after the hook is
-  installed.
+  installed. None of these commands exist in the Stage-1
+  hook. Do not expect them to work.
 - Hyp control and Stage-2 loading commands (HYP_CTRL,
   HYP_WRITE, STAGE_COPY, EXT_LOAD). They are NOT defined
   in `el3_abi.h`: a defined command that returns "unknown
@@ -342,3 +344,13 @@ so it is not forgotten.
    verifies the SIP entry opcode before patching
    (fail-closed). If the opcodes do not match, the patch
    is not applied.
+8. **FREEZE_EARLY replaced EMIMPU_SET at command 4.**
+   Old Loki had EMIMPU_SET at cmd 4 (set an EMI MPU
+   region). The new hook has FREEZE_EARLY at cmd 4
+   (freeze the early ring). The numbers now differ from
+   old Loki. Old Loki CLI tools that send EMIMPU_SET
+   will instead freeze the early ring. That is a
+   compatibility break, and it is intentional: the new
+   fork needs a freeze command and does not need
+   EMIMPU_SET in Stage-1. Do not use old Loki tools
+   against the new hook.
