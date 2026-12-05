@@ -572,6 +572,22 @@ config BOOTSTD_DEFAULTS
 	  selection of booting methods. Enable this to improve the capability
 	  of U-Boot to boot various images.
 
+config BOOTSTD_SCAN_UNMARKED_PARTITIONS
+	bool "Scan all partitions when none is marked bootable"
+	depends on BOOTSTD
+	help
+	  With BOOTFLOWIF_ONLY_BOOTABLE, standard boot normally scans
+	  only partitions marked bootable, and if no partition on the
+	  disk is marked bootable it scans only partition 1.
+
+	  Some Android A/B UFS/eMMC disks carry no bootable or ESP
+	  flag at all, with bootable images on high-numbered GPT
+	  partitions. Enable this to scan all valid partitions in
+	  that case, instead of restricting the scan to partition 1.
+
+	  If a partition is marked bootable, only marked partitions
+	  are scanned, as before.
+
 config BOOTSTD_BOOTCOMMAND
 	bool "Use bootstd to boot"
 	default y if !DISTRO_DEFAULTS
