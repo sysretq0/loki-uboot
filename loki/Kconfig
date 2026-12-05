@@ -1,0 +1,40 @@
+menu "Loki"
+
+config LOKI
+	bool "Loki — fork of U-Boot, standalone bootloader"
+	default y
+	help
+	  Loki is a fork of U-Boot. That fork is the bootloader itself.
+	  v1 is menu and chainload only. No firmware in v1.
+
+config LOKI_MODE
+	string "Loki packing mode"
+	default "subpartition"
+	help
+	  Only "subpartition" is allowed. Keep stock lk, add Loki as
+	  a named subpartition. "replace-lk" is rejected, it adds a
+	  noticeable delay in stealth.
+
+config LOKI_BOOT_MODE
+	string "Loki boot mode"
+	default "stealth"
+	help
+	  Only "stealth" or "menu". Stealth boots straight to the
+	  system unless the configured key combination is held.
+	  Menu always enters the menu.
+
+config LOKI_HOOK
+	string "Loki stock LK hook site"
+	default "HOOK_TARGET_INIT_CALL"
+	help
+	  Default v1 hook, in bootstrap2(), after platform_init(),
+	  before apps_init(). Alternative: HOOK_BL2_EXT_STAGING,
+	  earlier, in bl2_ext, before stock LK is loaded.
+
+config LOKI_PAYLOAD_NAME
+	string "Loki chainload payload name"
+	default "u-boot"
+	help
+	  Name of the payload subpartition to chainload from the menu.
+
+endmenu

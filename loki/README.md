@@ -1,0 +1,87 @@
+# Loki — a fork of U-Boot
+
+Loki is a fork of U-Boot. That fork is the bootloader itself.
+
+One repo. One build. Portable. Advan X1 is first only.
+
+Pure upstream U-Boot, base `c1958b5f6cce`. No patch series.
+Advan X1 board support is written directly in this tree, in
+`arch/arm/mach-mediatek/mt6789/`, `board/mediatek/mt6789/`,
+`arch/arm/dts/mt6789*.dts*`, and `configs/mt6789_advan_x1_defconfig`.
+The details for that board support come from `advan-x1-uboot`,
+which already covers them pretty much right. See `docs/loki-advan.md`.
+
+No cave inside stock LK. No calling stock LK functions by address.
+No JSON board file with stock LK symbols.
+
+## v1
+
+Menu and chainload only. No firmware in v1.
+
+- No `loki_sec` (EL3).
+- No `loki_hyp` (EL2).
+- No `loki_init` (EL1).
+- No SCP, SPM, modem, or consys loading.
+
+## Entry hook — test without losing boot
+
+Loki is loaded as a `loki` subpartition, by a hook in stock LK.
+Default hook, v1:
+- `HOOK_TARGET_INIT_CALL`, caller VA `0xFFFF000050F04A2C`,
+  in stock LK `bootstrap2()`, after `platform_init()`,
+  before `apps_init()`. Display, backlight, PMIC up, UFS online.
+
+The hook does not decide. It loads Loki and calls `loki_entry()`.
+Loki decides, and only Loki.
+
+`loki_entry()` in `loki/entry.c`:
+1. Read the configured key combination, from hardware, not from LK.
+   Advan X1: Vol Down, keypad matrix, active-low, `KPD_MEM1..5`.
+2. If the key is not held, return 0. Stock LK continues in the same
+   instance. Android boots. No delay, no menu, no loss of boot.
+3. If the key is held, enter the menu. The menu is the v1 work.
+   Until the menu exists, the entry returns 0 anyway. See below.
+
+First test, safe by construction:
+- Pack Loki, hook stock LK, boot with no key held.
+- Expected: Android boots, exactly as without Loki.
+- If that fails, the hook or the entry is wrong, not Android.
+- Then boot with Vol Down held. Expected for now: still Android,
+  because the menu is not wired yet. The entry logs the key, then
+  returns 0. No brick, no hang.
+
+That is the test that proves the intercept without losing boot.
+Only after that test passes do we wire the menu into the entry.
+
+## Modes — only two
+
+- `stealth`: default. Boot straight to the system, no delay, no menu,
+  unless the configured key combination is held.
+- `menu`: always enter the menu.
+
+No `uboot` mode. U-Boot is the bootloader itself.
+
+Keys are hardware keys only: Vol Up, Vol Down, Power.
+
+## Packing — subpartition only, not replace-lk
+
+Keep stock `lk`. Add Loki as a new named subpartition, `loki`,
+in the same `lk.img` container. The hook loads it.
+
+`replace-lk` is rejected. It adds a noticeable delay: Loki runs first
+as `lk`, then in stealth it has to load and run a whole second LK,
+`lk_og`, before Android can boot.
+
+## Config
+
+Nothing active by default. Default is plain stealth boot.
+
+- `boot_para`: which is active. Mode, key combination, which layers
+  are on/off. Small, CRC-checked, read first. Fail to plain stealth
+  on missing or corrupt.
+- `boot_linux` vfat image: the details. U-Boot env stored in the image
+  itself, parsed at boot time. Ramdisk / CPIO compatible: should,
+  not must. Failure is non-fatal.
+
+See `docs/loki-plan.md` and `docs/loki-specs.md` for the full plan
+and specs, once those are added to this tree.
