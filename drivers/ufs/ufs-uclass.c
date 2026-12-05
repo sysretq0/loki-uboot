@@ -1736,9 +1736,18 @@ retry:
 				pccb->status = scsi_status;
 				if (scsi_status == S_CHECK_COND) {
 					ufs_scsi_copy_sense(hba, pccb);
+					/* Retry once only on transient UNIT
+					 * ATTENTION after power-on / reset
+					 * (ASC 0x29), not on every UNIT
+					 * ATTENTION. A device that reports
+					 * e.g. medium-changed (ASC 0x28)
+					 * must not be retried blindly.
+					 */
 					if (retries-- > 0 &&
-					    pccb->sensedatalen >= 3 &&
-					    (pccb->sense_buf[2] & 0x0f) == 0x06)
+					    pccb->sensedatalen >= 13 &&
+					    (pccb->sense_buf[2] & 0x0f) ==
+					    SENSE_UNIT_ATTENTION &&
+					    pccb->sense_buf[12] == 0x29)
 						goto retry;
 				}
 				dev_dbg(hba->dev,
