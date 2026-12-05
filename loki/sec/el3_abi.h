@@ -30,17 +30,21 @@
 #define LOKI_EL3_MAGIC			0x4C4F4B49U	/* "LOKI" */
 #define LOKI_EL3_ABI_VERSION		0x00010000U	/* v1.0 */
 
-/* SMC command table — the numbers are the wire ABI. */
+/* SMC command table — the numbers are the wire ABI.
+ * Every command defined here IS implemented in the hook.
+ * Commands for hyp control and Stage-2 loading (HYP_CTRL,
+ * HYP_WRITE, STAGE_COPY, EXT_LOAD) are NOT defined here:
+ * hyp and Stage-2 are later phases, and a defined command
+ * that returns "unknown command" is a trap. Their numbers
+ * are unassigned and reserved. When hyp or Stage-2 is built,
+ * the commands are added here and implemented in the hook
+ * in the same commit. Old Loki had these commands; the new
+ * fork drops them until they are needed. */
 #define LOKI_EL3_CMD_PING		0U	/* liveness */
 #define LOKI_EL3_CMD_TRACE_CTRL		1U	/* x2=enable, x3=filter_mask, x4=flags */
 #define LOKI_EL3_CMD_TRACE_STATUS	2U	/* read-only status + write_seq + ring_pa */
 #define LOKI_EL3_CMD_READ_RING		3U	/* x2=byte_off -> r0=0, r1..r3=3x u64 */
 #define LOKI_EL3_CMD_FREEZE_EARLY	4U	/* freeze the early ring (no args) */
-/* Commands 5..9 are reserved for hyp control and stage loading.
- * They are NOT implemented in this Stage-1 hook. Stage-2 comes later. */
-#define LOKI_EL3_CMD_HYP_CTRL		5U	/* x2=enable, x3=hyp_entry_pa */
-#define LOKI_EL3_CMD_STAGE_COPY		8U	/* x2=dst_pa, x3=src_pa, x4=byte_len */
-#define LOKI_EL3_CMD_EXT_LOAD		9U	/* x2=byte_len */
 
 /* Filter mask bits (x3 in TRACE_CTRL) */
 #define LOKI_TRACE_FILTER_SKIP_LPM	(1U << 0)

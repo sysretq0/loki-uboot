@@ -221,6 +221,14 @@ Total: 512 KiB. Split into early and continuous.
   SEC_PEEK, TEE_SCAN, SPM snapshot). Later, loaded on
   demand via the Loki Firmware entry, after the hook is
   installed.
+- Hyp control and Stage-2 loading commands (HYP_CTRL,
+  HYP_WRITE, STAGE_COPY, EXT_LOAD). They are NOT defined
+  in `el3_abi.h`: a defined command that returns "unknown
+  command" is a trap. Their numbers are unassigned and
+  reserved. When hyp or Stage-2 is built, the commands
+  are added to the ABI and implemented in the hook in
+  the same commit. Old Loki had these commands; the new
+  fork drops them until they are needed.
 - Loki hyp (EL2) and Loki init (EL1). Later phases.
 - The full boot_para format. Only the sec enable flag
   is needed now. The rest of boot_para is a later phase.
