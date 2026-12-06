@@ -7,15 +7,24 @@
  * loads when it boots a kernel, Android or mainline, before the
  * kernel starts.
  *
- * The loads are split in two phases because of the exception
- * level. U-Boot runs at EL2, but the firmware SMCs only accept
- * EL1h. The EL2 phase (loki_fw_load_all) loads the images from
- * their partitions into DRAM, copies them to SRAM, and does the
- * register pokes. The EL1h phase (loki_fw_start) issues only
- * the SMCs, from the EL1 trampoline, after the EL drop and
- * before the kernel entry. The kernel is booted at EL1 (see
- * CONFIG_ARMV8_SWITCH_TO_EL1), so it cannot load the firmware
- * either; U-Boot must do it, after the drop.
+ * The loads are split in two phases. The load phase
+ * (loki_fw_load_all) loads the images from their partitions
+ * into DRAM, copies them to SRAM, and does the register
+ * pokes. The SMC phase (loki_fw_start) issues only the SMCs.
+ * Both phases run from EL2, in do_bootm_linux, after the
+ * loads and before the EL drop and the kernel entry. The
+ * kernel is booted at EL1 (see CONFIG_ARMV8_SWITCH_TO_EL1),
+ * so it cannot load the firmware either; U-Boot must do it.
+ *
+ * EXPERIMENT: the SMC phase used to run from an EL1
+ * trampoline after the EL drop, because the SMCs were
+ * believed to only accept EL1h. The user tested that and
+ * SCP sub 2 returned -1, so this experiment issues the SMCs
+ * from EL2 instead. If ATF accepts them from EL2, the EL
+ * drop was unnecessary for firmware loading. If they fail,
+ * the boot aborts in do_bootm_linux with LOKI FW: log lines,
+ * and the trampoline can be restored from git history (the
+ * commit that added it, 3eb3b9b0131).
  *
  * This header is the U-Boot side of that work. The shared loader
  * helper mirrors stock LK's 0x50F5BAAC(partition, image, dest,
@@ -121,23 +130,25 @@ int loki_fw_load_modem(const char *slot);
 int loki_fw_load_all(const char *slot);
 
 /*
- * loki_fw_start - EL1h phase: issue all the firmware SMCs.
+ * loki_fw_start - SMC phase: issue all the firmware SMCs.
  *
- * Runs at EL1h, after the EL drop, with the MMU off, from the
- * EL1 trampoline. Only SMCs, in the hardware-proven order:
- * SCP, SPM, modem, late EMIMPU. The SMCs only accept EL1h;
- * ATF rejects them from EL2. The loads must have finished
- * first, in loki_fw_load_all. Returns 0 or a negative errno.
- * Fails loudly. The trampoline cannot return to EL2, so the
- * boot must not continue on failure.
+ * EXPERIMENT: runs from EL2, in do_bootm_linux, after
+ * loki_fw_load_all and before the EL drop and the kernel
+ * entry. Only SMCs, in the hardware-proven order: SCP, SPM,
+ * modem, late EMIMPU. The loads must have finished first, in
+ * loki_fw_load_all. Returns 0 or a negative errno. Fails
+ * loudly; do_bootm_linux aborts the boot on failure.
  */
 int loki_fw_start(void);
 
 /*
  * loki_fw_kernel_ep - real kernel entry, for the EL1 trampoline.
  *
- * Set by loki_fw_el1_entry before the EL drop. The trampoline
- * jumps to it after the EL1h SMC phase, with x0 = FDT.
+ * EXPERIMENT: currently unused. The trampoline is bypassed;
+ * loki_fw_el1_entry returns the kernel entry directly and the
+ * SMC phase runs from EL2. Kept so the trampoline can be
+ * re-wired if the experiment fails; the next commit removes it
+ * along with the trampoline files.
  */
 extern u64 loki_fw_kernel_ep;
 
@@ -145,10 +156,10 @@ extern u64 loki_fw_kernel_ep;
  * loki_fw_el1_trampoline - EL1h firmware start, then boot the
  * kernel. Assembly, in fw_trampoline.S.
  *
- * Entered at EL1h from armv8_switch_to_el1, with x0 = FDT.
- * Calls loki_fw_start, then jumps to loki_fw_kernel_ep with
- * x0 = FDT, x1-x3 = 0. If loki_fw_start fails, hangs; there is
- * no EL2 to return to.
+ * EXPERIMENT: currently unused. The trampoline is bypassed;
+ * the SMC phase runs from EL2 in loki_fw_boot_start. Kept so
+ * it can be re-wired if the experiment fails; the next commit
+ * removes it along with fw_trampoline.S.
  */
 void loki_fw_el1_trampoline(void);
 
@@ -160,18 +171,32 @@ void loki_fw_el1_trampoline(void);
  * runs. Reads the slot from the android_slot env var and runs
  * loki_fw_load_all. Returns 0 or a negative errno. A missing
  * slot env var skips the loads with a warning. Sets the loaded
- * flag on success, so the trampoline knows to run the SMCs.
+ * flag on success, so loki_fw_boot_start knows to run the SMCs.
  */
 int loki_fw_boot_load(void);
+
+/*
+ * loki_fw_boot_start - bootm hook, EL2 SMC phase (EXPERIMENT).
+ *
+ * Called from do_bootm_linux after loki_fw_boot_load, for
+ * every real Linux boot (Android and mainline), not for FAKE_GO
+ * dry runs. If the loads ran, issues the firmware SMCs from
+ * EL2 via loki_fw_start. If the loads did not run, does
+ * nothing. Returns 0 or a negative errno; a failure aborts
+ * the boot in do_bootm_linux, before the kernel starts
+ * without its firmware.
+ */
+int loki_fw_boot_start(void);
 
 /*
  * loki_fw_el1_entry - bootm hook, EL1 entry selection.
  *
  * Called from switch_to_el1, at EL2, before the EL drop.
- * Returns the entry point for armv8_switch_to_el1: the
- * trampoline if the loads ran, the kernel entry directly if
- * they did not. Stashes the kernel entry in loki_fw_kernel_ep
- * when returning the trampoline.
+ * EXPERIMENT: always returns the kernel entry directly. The
+ * SMC phase now runs from EL2 in loki_fw_boot_start, so the
+ * EL1 trampoline has nothing to do. Kept so the trampoline
+ * can be re-wired if the experiment fails; the next commit
+ * removes it along with the trampoline files.
  */
 void *loki_fw_el1_entry(void *fdt, void *kernel_ep);
 

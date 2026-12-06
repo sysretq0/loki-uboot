@@ -237,17 +237,32 @@ __weak void update_os_arch_secondary_cores(uint8_t os_arch)
 
 #ifdef CONFIG_ARMV8_SWITCH_TO_EL1
 /*
- * Loki firmware loading, EL1 trampoline selection. Weak: boards
+ * Loki firmware loading, EL2 SMC phase (EXPERIMENT). Weak: boards
  * without firmware loading boot the kernel directly.
  *
- * loki_fw_boot_load runs the EL2 load phase (partition reads)
- * before the EL drop. loki_fw_el1_entry picks the EL1 entry:
- * the trampoline if the loads ran, the kernel entry if not.
- * Both are implemented in board/mediatek/mt6789/firmware.c.
- * The trampoline runs the EL1h SMC phase, then jumps to the
- * kernel. The SMCs only accept EL1h; ATF rejects them from EL2.
+ * loki_fw_boot_load runs the EL2 load phase (partition reads).
+ * loki_fw_boot_start runs the EL2 SMC phase (SCP, SPM, modem
+ * SMCs), from EL2, before the EL drop and before the kernel
+ * starts. Both are implemented in board/mediatek/mt6789/firmware.c.
+ *
+ * EXPERIMENT: the SMCs were issued from EL1h via a trampoline
+ * after the EL drop, because the SMCs were believed to only
+ * accept EL1h. The user tested that and SCP sub 2 returned -1,
+ * so the EL drop may be broken or the SMCs may fail for another
+ * reason. This experiment issues the SMCs from EL2 instead.
+ * If ATF accepts them from EL2, the EL drop was unnecessary
+ * for firmware loading. If they fail, loki_fw_start fails
+ * loudly with LOKI FW: log lines and the boot aborts, and the
+ * EL1 trampoline can be restored from git history (the commit
+ * that added it, 3eb3b9b0131). The trampoline files are still
+ * in the tree but are no longer called.
  */
 __weak int loki_fw_boot_load(void)
+{
+	return 0;
+}
+
+__weak int loki_fw_boot_start(void)
 {
 	return 0;
 }
@@ -415,19 +430,27 @@ int do_bootm_linux(int flag, struct bootm_info *bmi)
 
 	if (flag & (BOOTM_STATE_OS_GO | BOOTM_STATE_OS_FAKE_GO)) {
 		/*
-		 * Loki firmware loading, EL2 phase. Loads the stock
-		 * firmware images (SCP, SPM, DPM, modem) from their
-		 * partitions into DRAM, before the EL drop and before
-		 * the kernel starts. Runs for every real Linux boot,
-		 * Android and mainline, not for FAKE_GO dry runs.
-		 * The EL1h SMC phase runs later, from the trampoline.
-		 * Weak: boards without firmware loading do nothing.
-		 * A load failure aborts the boot here, before the
-		 * kernel starts without its firmware.
+		 * Loki firmware loading. Loads the stock firmware
+		 * images (SCP, SPM, DPM, modem) from their partitions
+		 * into DRAM, then issues the firmware SMCs, before the
+		 * EL drop and before the kernel starts. Runs for every
+		 * real Linux boot, Android and mainline, not for
+		 * FAKE_GO dry runs. Weak: boards without firmware
+		 * loading do nothing. A load or SMC failure aborts
+		 * the boot here, before the kernel starts without
+		 * its firmware.
+		 *
+		 * EXPERIMENT: the SMC phase runs from EL2, not from
+		 * the EL1 trampoline. See the comment above
+		 * loki_fw_boot_load.
 		 */
 		if (!(flag & BOOTM_STATE_OS_FAKE_GO)) {
 			int ret = loki_fw_boot_load();
 
+			if (ret)
+				return ret;
+
+			ret = loki_fw_boot_start();
 			if (ret)
 				return ret;
 		}
