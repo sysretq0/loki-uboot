@@ -574,13 +574,22 @@ int boot_get_fdt(void *buf, const char *select, uint arch,
 #ifdef CONFIG_ANDROID_BOOT_IMAGE
 	} else if (genimg_get_format(buf) == IMAGE_FORMAT_ANDROID) {
 		void *hdr = buf;
-		ulong		fdt_data, fdt_len;
+		ulong		fdt_data, fdt_len, overlaid_fdt;
 		u32			fdt_size, dtb_idx;
 		/*
-		 * Firstly check if this android boot image has dtb field.
+		 * Firstly check if bootmeth_android already produced an overlaid
+		 * DTB outside the fixed-size vendor_boot DTB slot, otherwise
+		 * look in the android/vendor_boot DTB area.
 		 */
+		overlaid_fdt = get_aoverlaid_dtb_addr();
 		dtb_idx = (u32)env_get_ulong("adtb_idx", 10, 0);
-		if (android_image_get_dtb_by_index((ulong)hdr, get_avendor_bootimg_addr(),
+		if (overlaid_fdt) {
+			fdt_blob = (char *)map_sysmem(overlaid_fdt, 0);
+			if (fdt_check_header(fdt_blob))
+				goto no_fdt;
+
+			debug("## Using overlaid FDT at 0x%08lx\n", overlaid_fdt);
+		} else if (android_image_get_dtb_by_index((ulong)hdr, get_avendor_bootimg_addr(),
 						   dtb_idx, &fdt_addr, &fdt_size)) {
 			fdt_blob = (char *)map_sysmem(fdt_addr, 0);
 			if (fdt_check_header(fdt_blob))

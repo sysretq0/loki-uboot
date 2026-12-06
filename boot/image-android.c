@@ -102,6 +102,18 @@ __weak ulong get_avendor_bootimg_addr(void)
 	return -1;
 }
 
+static ulong _aoverlaid_dtb_addr;
+
+ulong get_aoverlaid_dtb_addr(void)
+{
+	return _aoverlaid_dtb_addr;
+}
+
+void set_aoverlaid_dtb_addr(ulong addr)
+{
+	_aoverlaid_dtb_addr = addr;
+}
+
 static void android_boot_image_v3_v4_parse_hdr(const struct andr_boot_img_hdr_v3 *hdr,
 					       struct andr_image_data *data)
 {

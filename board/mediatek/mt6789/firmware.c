@@ -45,6 +45,7 @@
 #include <log.h>
 #include <malloc.h>
 #include <part.h>
+#include <asm/armv8/mmu.h>
 #include <asm/io.h>
 #include <asm/ptrace.h>
 #include <asm/system.h>
@@ -622,6 +623,13 @@ static int loki_fw_start_scp(void)
 	 */
 	flush_dcache_range(SCP_DRAM_BASE, dram_end + scp_dram_size);
 
+	/*
+	 * Unmap SCP DRAM before EMIMPU locks it so Cortex-A76 cannot
+	 * speculatively prefetch across the locked firewall during cache
+	 * teardown or EL transition.
+	 */
+	mmu_change_region_attr(SCP_DRAM_BASE, SCP_DRAM_SIZE, PTE_TYPE_FAULT);
+
 	/* EMIMPU pair 1. Trace SEQ 67, 68. */
 	ret = fw_smc_check(EMIMPU_SMC_FID, 0, 0x600bf80, 0x100bfe0,
 			   0xb6db6d, "SCP EMIMPU 1");
@@ -727,14 +735,19 @@ int loki_fw_load_spm(const char *slot)
 
 	size = loki_fw_load(part, "spmfw", (void *)SPM_DRAM_BASE,
 			    SPM_DRAM_SIZE);
-	if (size < 0)
+	if (size < 0) {
+		mmu_change_region_attr(SPM_DRAM_BASE, SPM_DRAM_SIZE,
+				       PTE_TYPE_FAULT);
 		return size;
+	}
 
 	/* Magic check: SPM2 or SPM3. LK 0x50F2AE9c. */
 	magic = readl(SPM_DRAM_BASE);
 	if ((magic >> 1) != SPM_MAGIC_SHIFTED) {
 		log_err("LOKI FW: spmfw bad magic 0x%08x (want SPM2/SPM3)\n",
 			magic);
+		mmu_change_region_attr(SPM_DRAM_BASE, SPM_DRAM_SIZE,
+				       PTE_TYPE_FAULT);
 		return -EINVAL;
 	}
 
@@ -749,6 +762,8 @@ int loki_fw_load_spm(const char *slot)
 	} else {
 		log_warning("LOKI FW: spmfw version string not found\n");
 	}
+
+	mmu_change_region_attr(SPM_DRAM_BASE, SPM_DRAM_SIZE, PTE_TYPE_FAULT);
 
 	/* EL2 phase ends here. The SMC only accepts EL1h, so it
 	 * runs in loki_fw_start_spm, after the EL drop. */
@@ -904,8 +919,8 @@ out_free:
  * 0x50F1CE18. Hardware-proven by the SMC trace,
  * docs/firmware-loading.md.
  */
-#define MD_MEM_BASE		0xDC000000UL	/* md_mem_usage, 512 MiB */
-#define MD_MEM_SIZE		0x20000000UL
+#define MD_MEM_BASE		0xDC000000UL	/* md_mem_usage images: 0xDC000000..0xE4000000 */
+#define MD_MEM_SIZE		0x08000000UL
 #define MD_REGION_SIZE		0x2000000UL	/* 32 MiB per region */
 #define MD_SMEM_BASE		0xDC000000UL	/* AP-MD shared memory, = md_mem_usage base */
 #define MD_CCCI_SMC_FID	0xC200040BU
@@ -1008,19 +1023,29 @@ int loki_fw_load_modem(const char *slot)
 	 * md1rom (type 1), md1dsp (type 2), md1drdi (type 4). */
 	rom_size = loki_fw_load(part, "md1rom", (void *)MD_MD1ROM_ADDR,
 				MD_REGION_SIZE);
-	if (rom_size < 0)
+	if (rom_size < 0) {
+		mmu_change_region_attr(MD_MEM_BASE, MD_MEM_SIZE,
+				       PTE_TYPE_FAULT);
 		return rom_size;
+	}
 	flush_dcache_range(MD_MD1ROM_ADDR, MD_MD1ROM_ADDR + rom_size);
 	dsp_size = loki_fw_load(part, "md1dsp", (void *)MD_MD1DSP_ADDR,
 				MD_REGION_SIZE);
-	if (dsp_size < 0)
+	if (dsp_size < 0) {
+		mmu_change_region_attr(MD_MEM_BASE, MD_MEM_SIZE,
+				       PTE_TYPE_FAULT);
 		return dsp_size;
+	}
 	flush_dcache_range(MD_MD1DSP_ADDR, MD_MD1DSP_ADDR + dsp_size);
 	drdi_size = loki_fw_load(part, "md1drdi", (void *)MD_MD1DRDI_ADDR,
 				 MD_REGION_SIZE);
-	if (drdi_size < 0)
+	if (drdi_size < 0) {
+		mmu_change_region_attr(MD_MEM_BASE, MD_MEM_SIZE,
+				       PTE_TYPE_FAULT);
 		return drdi_size;
+	}
 	flush_dcache_range(MD_MD1DRDI_ADDR, MD_MD1DRDI_ADDR + drdi_size);
+	mmu_change_region_attr(MD_MEM_BASE, MD_MEM_SIZE, PTE_TYPE_FAULT);
 
 	/*
 	 * MTCMOS power-on. LK ccci_md_power_on 0x50F5E390: write

@@ -29,9 +29,16 @@ static struct mm_region mt6789_mem_map[] = {
 			 PTE_BLOCK_PXN | PTE_BLOCK_UXN,
 	},
 	{
-		/* Low DRAM before BL31/pstore/aee (0x48080000..0x48700000 unmapped) */
+		/* Low DRAM before BL31/pstore/aee (0x48000000..0x485FFFFF unmapped) */
 		.virt = 0x40000000UL,
 		.phys = 0x40000000UL,
+		.size = 0x08000000UL,
+		.attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) | PTE_BLOCK_OUTER_SHARE,
+	},
+	{
+		/* Clean System RAM between crypto_hw (0x48402000) and BL33 (0x50700000); holds loadaddr */
+		.virt = 0x48600000UL,
+		.phys = 0x48600000UL,
 		.size = 0x08000000UL,
 		.attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) | PTE_BLOCK_OUTER_SHARE,
 	},

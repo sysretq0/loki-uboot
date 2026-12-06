@@ -2268,6 +2268,16 @@ ulong get_avendor_bootimg_addr(void);
 void set_avendor_bootimg_addr(ulong addr);
 
 /**
+ * get_aoverlaid_dtb_addr() - Get overlaid Android DTB address, or 0 if none
+ */
+ulong get_aoverlaid_dtb_addr(void);
+
+/**
+ * set_aoverlaid_dtb_addr() - Set overlaid Android DTB address
+ */
+void set_aoverlaid_dtb_addr(ulong addr);
+
+/**
  * board_fit_config_name_match() - Check for a matching board name
  *
  * This is used when SPL loads a FIT containing multiple device tree files

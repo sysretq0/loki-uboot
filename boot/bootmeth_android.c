@@ -27,6 +27,7 @@
 #include <part.h>
 #include <version.h>
 #include "bootmeth_android.h"
+#include "../board/mediatek/mt6789/expdb.h"
 #include "../board/mediatek/mt6789/firmware.h"
 
 #define BCB_FIELD_COMMAND_SZ 32
@@ -652,32 +653,29 @@ static int boot_android_normal(struct bootflow *bflow)
 	if (priv->header_version >= 3)
 		set_avendor_bootimg_addr(vloadaddr);
 	set_abootimg_addr(loadaddr);
+	set_aoverlaid_dtb_addr(0);
 
 	/*
-	 * DTBO. The kernel panics without it, so it is not
-	 * optional. The base DTB is in vendor_boot, but the
-	 * overlays that customize it for this hardware are
-	 * in the dtbo partition, as a DT table. Load dtbo
-	 * for the active slot, take the overlay by index,
-	 * apply it to the DTB, and put the overlaid DTB
-	 * back where bootm will read it, in the vendor_boot
-	 * DTB area. The DTB area is page aligned, so there
-	 * is a little slack. If the overlaid DTB does not
-	 * fit, log it and boot without the overlay, which
-	 * will panic, but at least the reason is visible.
+	 * DTBO: apply the overlay in an expanded scratch buffer and hand the
+	 * result to bootm via set_aoverlaid_dtb_addr(fdt_addr_r) instead of
+	 * copying back over vendor_boot's fixed-size DTB slot (which would
+	 * corrupt vendor_ramdisk_table/bootconfig before bootm reads them and
+	 * truncate inside a dt_table container).
 	 */
 	if (priv->header_version >= 3) {
 		ulong dtbo_addr = env_get_hex("dtbo_addr_r", 0);
+		ulong fdt_out_addr = env_get_hex("fdt_addr_r", 0);
 		ulong dtb_addr, dtbo_img_addr;
 		u32 dtb_size, dtbo_size, dtb_idx;
 		void *dtb_buf;
 		int err;
 
 		ret = read_slotted_partition(desc, "dtbo", priv->slot,
-					     0x800000,
-					     dtbo_addr, &priv->vendor_boot_part_size);
+					     0x800000, dtbo_addr, NULL);
 		if (ret < 0) {
 			log_err("ANDROID: Could not read dtbo partition\n");
+			loki_expdb_printf("ANDROID: dtbo_%s read failed: %d\n",
+					  priv->slot ? priv->slot : "", ret);
 		} else if (!android_dt_check_header(dtbo_addr)) {
 			log_err("ANDROID: dtbo is not a DT table\n");
 		} else {
@@ -690,12 +688,9 @@ static int boot_android_normal(struct bootflow *bflow)
 								 &dtbo_img_addr,
 								 &dtbo_size)) {
 				log_err("ANDROID: Could not get DTBO overlay\n");
+			} else if (!fdt_out_addr) {
+				log_err("ANDROID: fdt_addr_r not set for DTBO\n");
 			} else {
-				/*
-				 * Copy the DTB out, expand it, apply
-				 * the overlay, then copy it back if
-				 * it fits in the DTB area.
-				 */
 				dtb_buf = malloc(dtb_size + dtbo_size + 4096);
 				if (!dtb_buf) {
 					log_err("ANDROID: No memory for DTB overlay\n");
@@ -709,32 +704,15 @@ static int boot_android_normal(struct bootflow *bflow)
 						err = fdt_overlay_apply_verbose(dtb_buf,
 										(void *)dtbo_img_addr);
 						if (err < 0) {
-							log_err("ANDROID: DTBO overlay failed\n");
+							log_err("ANDROID: DTBO overlay skipped (%d)\n", err);
 						} else {
-							/*
-							 * Copy the overlaid DTB back
-							 * into the vendor_boot DTB
-							 * area. It is usually larger
-							 * than the page-aligned DTB
-							 * area, so it overwrites the
-							 * vendor ramdisk table and
-							 * bootconfig that follow.
-							 * That is safe: by the time
-							 * bootm loads the DTB, the
-							 * vendor ramdisk and
-							 * bootconfig have already
-							 * been extracted from
-							 * vendor_boot, so those
-							 * sections are no longer
-							 * needed. The overlaid DTB
-							 * stays inside the vendor_boot
-							 * buffer, which is much
-							 * larger than the DTB.
-							 */
-							memcpy((void *)dtb_addr, dtb_buf,
-							       fdt_totalsize(dtb_buf));
-							log_debug("ANDROID: Applied DTBO overlay, DTB now %d bytes\n",
-								  fdt_totalsize(dtb_buf));
+							u32 totalsz = fdt_totalsize(dtb_buf);
+
+							memcpy(map_sysmem(fdt_out_addr, totalsz),
+							       dtb_buf, totalsz);
+							set_aoverlaid_dtb_addr(fdt_out_addr);
+							log_info("ANDROID: Applied DTBO overlay at 0x%lx (%u bytes)\n",
+								 fdt_out_addr, totalsz);
 						}
 					}
 					free(dtb_buf);
@@ -761,6 +739,8 @@ static int boot_android_normal(struct bootflow *bflow)
 		return log_msg_ret("bootargs append", ret);
 
 	ret = bootm_boot_start(loadaddr, bflow->cmdline);
+	if (ret)
+		loki_expdb_printf("ANDROID: bootm_boot_start failed: %d\n", ret);
 
 	return log_msg_ret("boot", ret);
 }

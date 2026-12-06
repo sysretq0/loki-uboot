@@ -235,23 +235,19 @@ __weak void update_os_arch_secondary_cores(uint8_t os_arch)
 {
 }
 
-#ifdef CONFIG_ARMV8_SWITCH_TO_EL1
 /*
- * Loki firmware loading, EL1 trampoline selection. Weak: boards
- * without firmware loading boot the kernel directly.
+ * Loki firmware loading. Weak: boards without firmware loading skip it.
  *
- * loki_fw_boot_load runs the EL2 load phase (partition reads)
- * before the EL drop. loki_fw_el1_entry picks the EL1 entry:
- * the trampoline if the loads ran, the kernel entry if not.
- * Both are implemented in board/mediatek/mt6789/firmware.c.
- * The trampoline runs the EL1h SMC phase, then jumps to the
- * kernel. The SMCs only accept EL1h; ATF rejects them from EL2.
+ * loki_fw_boot_load runs before boot_jump_linux (with caches and storage
+ * active), bringing up SCP/SPM/DPM/modem via the EL3 firmware gate and
+ * logging errors to expdb.
  */
 __weak int loki_fw_boot_load(void)
 {
 	return 0;
 }
 
+#ifdef CONFIG_ARMV8_SWITCH_TO_EL1
 __weak void *loki_fw_el1_entry(void *fdt, void *kernel_ep)
 {
 	(void)fdt;
