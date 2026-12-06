@@ -1,9 +1,9 @@
 # Loki sec — EL3 design (new U-Boot fork)
 
-Status: design doc. Step 1 of the sec implementation.
-Nothing here is implemented yet. This doc records what old
-Loki did, what the new design is, and what is still
-unproven.
+Status: implemented at build/pack level; hardware behaviour is
+still partly unproven (see "Open / unproven items" below). This
+doc records what old Loki did, what the new design is, and what
+still needs hardware confirmation.
 
 ## What Loki sec is
 
@@ -119,10 +119,12 @@ was mapped, or before tracing was enabled, were lost.
 
 ### Install path (the constraint)
 
-U-Boot runs at EL1, non-secure. BL31 runs at EL3.
-BL31's code is in secure RX memory. U-Boot cannot patch
-it at runtime. A non-secure write to the BL31 region is
-blocked by the memory protection.
+U-Boot is non-secure. In this fork it runs at EL2 and drops
+to EL1 immediately before the kernel
+(`CONFIG_ARMV8_SWITCH_TO_EL1`); see `docs/firmware-loading.md`.
+BL31 runs at EL3. BL31's code is in secure RX memory. U-Boot
+cannot patch it at runtime. A non-secure write to the BL31
+region is blocked by the memory protection.
 
 Therefore the hook install is a **pack-time** step, not
 a U-Boot runtime step. The packer patches bl2_ext (as

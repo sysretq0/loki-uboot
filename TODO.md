@@ -200,8 +200,9 @@ evidence.
   MTK_SIP_E_INVALID_PARAM (-1) on the SMCs but does
   not crash. That -1 is a separate problem.
 
-## Android boot panics (needs investigation, deferred 2026-12-06)
-- Boot Android panics. The kernel panics, cause unknown.
+## Android boot panics (root cause found; fix deferred 2026-12-06)
+- Boot Android panics. Cause identified below: first_stage_init dies
+  loading MediaTek `log_store.ko`; fix deferred.
 - U-Boot log is not persistent. U-Boot logs to serial (UART) and to an
   in-memory buffer, both lost on reboot. It does not write to expdb.
   The expdb has PL/LK logs and kernel pstore, but no U-Boot log.
@@ -212,8 +213,12 @@ evidence.
   area, overwriting the vendor ramdisk table and bootconfig that
   follow (already parsed by then). Whether the overlay actually
   applied is unproven; there is no U-Boot log to confirm it.
-- The phone is on slot A because slot B has no firmware loading
-  yet, so no internet from B. The DTBO fix is only on lk_b.
+- Slot B has firmware loading on both Android and mainline paths now
+  (`docs/firmware-loading.md`); the old reason for staying on slot A
+  is obsolete.
+- First_stage_init panics on `log_store.ko` because the LK-injected DT
+  properties are missing. DT hacks were reverted; Android boot is
+  deferred pending a stock-LK handoff. See issues #0023/#0024.
 - To debug: capture serial during Boot Android, or add persistent
   logging (write DTBO/boot status to a reserved memory region or
   to the BCB so Linux can read it after reboot).

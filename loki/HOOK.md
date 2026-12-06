@@ -1,6 +1,6 @@
 # Entry hook — how it is introduced, and how to test without losing boot
 
-## Hook site, v1 default
+## Default hook site
 
 - `HOOK_TARGET_INIT_CALL`
 - Caller VA `0xFFFF000050F04A2C`, in stock LK `bootstrap2()`
@@ -30,7 +30,7 @@ The hook does not decide. Loki decides. The hook only loads Loki.
 - In `bl2_ext`, EL3, before stock LK is loaded
 - Still intercept, just earlier. Loki does not decide there either.
   It returns to `bl2_ext`, which continues normal staging.
-- Not v1 default. Earlier hook runs with almost nothing up, no display,
+- Not the default. Earlier hook runs with almost nothing up, no display,
   no UFS, no LK storage. A wrong hook there breaks the whole handoff
   with no running LK to fall back to.
 

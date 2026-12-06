@@ -21,15 +21,17 @@ struct loki_config {
 	enum loki_mode mode;
 	/* Bitmask of enum loki_key, e.g. (1U << LOKI_KEY_VOL_DOWN). */
 	uint32_t key_combination;
-	/* Layers, v1: all off. Later: sec, hyp, init, each on/off. */
+	/* Layers: off by default here. Sec is gated separately;
+	 * hyp and init are not implemented. */
 	bool sec_on;
 	bool hyp_on;
 	bool init_on;
 };
 
 /*
- * Load config. Today it returns the compile-time defaults:
- * stealth, Vol Down, all layers off. No boot_para is read.
+ * Load entry config: compile-time defaults — stealth, board key
+ * combination, all layers off in this struct. There is no generic
+ * boot_para parser; sec is enabled separately from `para`.
  * Never fail. Never stop boot.
  */
 struct loki_config loki_config_load(void);

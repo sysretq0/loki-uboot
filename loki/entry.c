@@ -12,8 +12,9 @@
  *     menu. There is no separate Loki menu.
  *   - Never hang, never stop boot on a parse failure. Fail to stealth.
  *
- * Hook, v1:
- *   - Config is compile-time defaults. No boot_para is read.
+ * Hook:
+ *   - Entry config (mode/key) is compile-time. No boot_para is
+ *     read here; sec is enabled separately from `para`.
  *     Default is stealth, Vol Down only, on Advan. A different
  *     combination is a different bitmask, not a different entry.
  *   - Key is read with LK detect_key, once, by loki_key_held().
@@ -36,7 +37,7 @@ int loki_entry(void)
 	struct loki_config cfg;
 	bool key_held;
 
-	/* Compile-time defaults. No boot_para is read. */
+	/* Entry config: compile-time defaults. */
 	cfg = loki_config_load();
 
 	/* Hardware key only, with LK detect_key, once. */

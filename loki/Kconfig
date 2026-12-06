@@ -5,7 +5,8 @@ config LOKI
 	default y
 	help
 	  Loki is a fork of U-Boot. That fork is the bootloader itself.
-	  v1 is menu and chainload only. No firmware in v1.
+	  The menu is U-Boot's own bootmenu. Sec and stock firmware
+	  loading are implemented; hyp and init are not.
 
 config LOKI_MODE
 	string "Loki packing mode"
@@ -27,14 +28,14 @@ config LOKI_HOOK
 	string "Loki stock LK hook site"
 	default "HOOK_TARGET_INIT_CALL"
 	help
-	  v1 only: HOOK_TARGET_INIT_CALL, in bootstrap2(),
+	  Default: HOOK_TARGET_INIT_CALL, in bootstrap2(),
 	  after platform_init(), before apps_init().
 	  U-Boot runs after LK. LK has already init display,
-	  backlight, PMIC, UFS, and keypad. U-Boot relies on
-	  that in v1. HOOK_BL2_EXT_STAGING, earlier, in bl2_ext,
-	  before stock LK is loaded, is not v1. Do not use it
-	  in v1. It runs with almost nothing up, and a wrong
-	  hook there breaks the whole handoff.
+	  backlight, PMIC, UFS, and keypad; U-Boot relies on that.
+	  HOOK_BL2_EXT_STAGING, earlier, in bl2_ext, before stock
+	  LK is loaded, is not the default. Do not use it: it runs
+	  with almost nothing up, and a wrong hook there breaks the
+	  whole handoff.
 
 config LOKI_PAYLOAD_NAME
 	string "Loki chainload payload name"

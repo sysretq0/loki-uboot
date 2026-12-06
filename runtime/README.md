@@ -160,13 +160,15 @@ flow applies.
 
 ## What is not implemented
 
-- Hyp, init, pmsg, mmio, logs, collect, dtsmap, fwmap, crash,
-  spm, sramrom, tee_scan, Stage-2 commands. Sec only.
+- Only sec is implemented in this fork's runtime. The following
+  modules from the old Loki architecture are not implemented here:
+  hyp, init, pmsg, mmio, logs, collect, dtsmap, fwmap, crash,
+  spm, sramrom, tee_scan, Stage-2 commands.
 - `sec status` cannot tell tracing on/off directly: userspace
   cannot issue SMCs. It reads write_seq twice; if it advances,
   the hook is logging. If the ring is empty, status says so.
 - The ring base 0xBFF40000 and the 512 KiB size are
   provisional. Whether that region is free DRAM on the phone
   is unproven until tested on hardware.
-- The hook has never run on hardware. Whether the early ring
-  captures the SCP, SPM, and modem SMCs is unproven.
+- This fork's hook has not been confirmed on hardware. Whether
+  the early ring captures the SCP, SPM, and modem SMCs is unproven.

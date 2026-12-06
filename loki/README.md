@@ -37,7 +37,7 @@ See `include/configs/mt6789.h`.
 ## Entry hook — test without losing boot
 
 Loki is loaded as a `loki` subpartition, by a hook in stock LK.
-Default hook, v1:
+Default hook:
 - `HOOK_TARGET_INIT_CALL`, caller VA `0xFFFF000050F04A2C`,
   in stock LK `bootstrap2()`, after `platform_init()`,
   before `apps_init()`. Display, backlight, PMIC up, UFS online.
@@ -97,11 +97,12 @@ as `lk`, then in stealth it has to load and run a whole second LK,
 
 Nothing active by default. Default is plain stealth boot.
 
-Config is compile-time. Mode, key combination, and which
-layers are on/off are compiled in, in `board.h` and
-`loki/config.c`. Nothing is read at runtime. `boot_para`
-does not store the key combination, and no `boot_para`
-parser exists. Do not write that it does.
+Mode and key combination are compile-time, in `board.h` and
+`loki/config.c`; `boot_para` does not store the key combination.
+There is no generic `boot_para` parser. Sec has its own persistent
+reader for the `para` partition in `board/mediatek/mt6789/sec.c`
+(magic `LKE3`), enabled early from `board_late_init`. The two are
+separate; do not conflate them.
 
 `boot_linux` vfat image: the details, planned, not built.
 U-Boot env stored in the image itself, parsed at boot time.
