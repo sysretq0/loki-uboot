@@ -254,8 +254,7 @@ __weak void update_os_arch_secondary_cores(uint8_t os_arch)
  * for firmware loading. If they fail, loki_fw_start fails
  * loudly with LOKI FW: log lines and the boot aborts, and the
  * EL1 trampoline can be restored from git history (the commit
- * that added it, 3eb3b9b0131). The trampoline files are still
- * in the tree but are no longer called.
+ * that added it, 3eb3b9b0131).
  */
 __weak int loki_fw_boot_load(void)
 {
@@ -267,27 +266,17 @@ __weak int loki_fw_boot_start(void)
 	return 0;
 }
 
-__weak void *loki_fw_el1_entry(void *fdt, void *kernel_ep)
-{
-	(void)fdt;
-	return kernel_ep;
-}
-
 static void switch_to_el1(void)
 {
 	if ((IH_ARCH_DEFAULT == IH_ARCH_ARM64) &&
 	    (images.os.arch == IH_ARCH_ARM))
 		armv8_switch_to_el1(0, (u64)gd->bd->bi_arch_number,
 				    (u64)images.ft_addr, 0,
-				    (u64)loki_fw_el1_entry(
-					    images.ft_addr,
-					    (void *)images.ep),
+				    (u64)images.ep,
 				    ES_TO_AARCH32);
 	else
 		armv8_switch_to_el1((u64)images.ft_addr, 0, 0, 0,
-				    (u64)loki_fw_el1_entry(
-					    images.ft_addr,
-					    (void *)images.ep),
+				    (u64)images.ep,
 				    ES_TO_AARCH64);
 }
 #endif

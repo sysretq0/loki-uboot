@@ -1073,12 +1073,9 @@ int loki_fw_start(void)
  *
  * loki_fw_loaded is set by loki_fw_load_all on success.
  * loki_fw_boot_start only issues the SMCs if the loads ran;
- * otherwise the kernel boots as before. loki_fw_kernel_ep
- * is kept for the (currently unused) EL1 trampoline; see
- * loki_fw_el1_entry.
+ * otherwise the kernel boots as before.
  */
 static bool loki_fw_loaded;
-u64 loki_fw_kernel_ep;
 
 int loki_fw_boot_load(void)
 {
@@ -1124,21 +1121,6 @@ int loki_fw_boot_start(void)
 		return 0;
 
 	return loki_fw_start();
-}
-
-void *loki_fw_el1_entry(void *fdt, void *kernel_ep)
-{
-	/*
-	 * EXPERIMENT: the EL1 trampoline is bypassed. The SMC
-	 * phase now runs from EL2 in loki_fw_boot_start, before
-	 * the EL drop, so the trampoline has nothing to do.
-	 * Always return the kernel entry directly. The
-	 * trampoline files are still in the tree but are never
-	 * called; the next commit removes them. fdt is unused.
-	 */
-	(void)fdt;
-	(void)loki_fw_kernel_ep;
-	return kernel_ep;
 }
 
 /*

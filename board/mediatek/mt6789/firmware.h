@@ -142,28 +142,6 @@ int loki_fw_load_all(const char *slot);
 int loki_fw_start(void);
 
 /*
- * loki_fw_kernel_ep - real kernel entry, for the EL1 trampoline.
- *
- * EXPERIMENT: currently unused. The trampoline is bypassed;
- * loki_fw_el1_entry returns the kernel entry directly and the
- * SMC phase runs from EL2. Kept so the trampoline can be
- * re-wired if the experiment fails; the next commit removes it
- * along with the trampoline files.
- */
-extern u64 loki_fw_kernel_ep;
-
-/*
- * loki_fw_el1_trampoline - EL1h firmware start, then boot the
- * kernel. Assembly, in fw_trampoline.S.
- *
- * EXPERIMENT: currently unused. The trampoline is bypassed;
- * the SMC phase runs from EL2 in loki_fw_boot_start. Kept so
- * it can be re-wired if the experiment fails; the next commit
- * removes it along with fw_trampoline.S.
- */
-void loki_fw_el1_trampoline(void);
-
-/*
  * loki_fw_boot_load - bootm hook, EL2 load phase.
  *
  * Called from do_bootm_linux before boot_jump_linux, for every
@@ -187,18 +165,6 @@ int loki_fw_boot_load(void);
  * without its firmware.
  */
 int loki_fw_boot_start(void);
-
-/*
- * loki_fw_el1_entry - bootm hook, EL1 entry selection.
- *
- * Called from switch_to_el1, at EL2, before the EL drop.
- * EXPERIMENT: always returns the kernel entry directly. The
- * SMC phase now runs from EL2 in loki_fw_boot_start, so the
- * EL1 trampoline has nothing to do. Kept so the trampoline
- * can be re-wired if the experiment fails; the next commit
- * removes it along with the trampoline files.
- */
-void *loki_fw_el1_entry(void *fdt, void *kernel_ep);
 
 /*
  * loki_fw_dt_setup - firmware DT fixups, called from
