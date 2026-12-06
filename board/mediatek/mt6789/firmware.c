@@ -202,7 +202,8 @@ static int name_matches(const char *hdr_name, const char *want)
  * negative errno.
  */
 static int fw_load_mkimg(struct blk_desc *desc, struct disk_partition *info,
-			 const char *image_name, void *dest, u32 max_size)
+			 const char *image_name, void *dest, u32 max_size,
+			 bool prefix_only)
 {
 	struct mkimg_hdr hdr;
 	u64 part_bytes = (u64)info->size * desc->blksz;
@@ -219,21 +220,24 @@ static int fw_load_mkimg(struct blk_desc *desc, struct disk_partition *info,
 			return -EINVAL;
 		}
 		if (name_matches(hdr.name, image_name)) {
-			if (hdr.dsize > max_size) {
+			u32 to_read = hdr.dsize;
+			if (!prefix_only && hdr.dsize > max_size) {
 				log_err("LOKI FW: image '%s' is %u bytes, over max %u\n",
 					image_name, hdr.dsize, max_size);
 				return -E2BIG;
 			}
+			if (prefix_only && to_read > max_size)
+				to_read = max_size;
 			if (off + MKIMG_HDR_SZ + hdr.dsize > part_bytes) {
 				log_err("LOKI FW: image '%s' truncated in partition\n",
 					image_name);
 				return -EINVAL;
 			}
 			ret = fw_blk_read(desc, info, off + MKIMG_HDR_SZ,
-					  hdr.dsize, dest);
+					  to_read, dest);
 			if (ret)
 				return ret;
-			return (int)hdr.dsize;
+			return (int)to_read;
 		}
 		if (hdr.hdr_ext_magic == MKIMG_EXT_MAGIC && hdr.img_list_end)
 			break;
@@ -246,8 +250,8 @@ static int fw_load_mkimg(struct blk_desc *desc, struct disk_partition *info,
 	return -ENOENT;
 }
 
-int loki_fw_load(const char *part_name, const char *image_name,
-		 void *dest, u32 max_size)
+static int fw_load_container(const char *part_name, const char *image_name,
+			     void *dest, u32 max_size, bool prefix_only)
 {
 	struct blk_desc *desc;
 	struct disk_partition info;
@@ -269,7 +273,8 @@ int loki_fw_load(const char *part_name, const char *image_name,
 	}
 	magic = *(u32 *)hdr512;
 	if (magic == MKIMG_MAGIC)
-		return fw_load_mkimg(desc, &info, image_name, dest, max_size);
+		return fw_load_mkimg(desc, &info, image_name, dest,
+				     max_size, prefix_only);
 	if (memcmp(hdr512, dt_table_magic, sizeof(dt_table_magic)) == 0) {
 		/*
 		 * TODO: DT-table containers have entries with id/rev,
@@ -285,6 +290,30 @@ int loki_fw_load(const char *part_name, const char *image_name,
 	log_err("LOKI FW: partition '%s' has unknown container magic 0x%08x\n",
 		part_name, magic);
 	return -EINVAL;
+}
+
+int loki_fw_load(const char *part_name, const char *image_name,
+		 void *dest, u32 max_size)
+{
+	return fw_load_container(part_name, image_name, dest, max_size, false);
+}
+
+int loki_fw_load_head(const char *part_name, const char *image_name,
+		      void *dest, u32 read_size)
+{
+	return fw_load_container(part_name, image_name, dest, read_size, true);
+}
+
+int loki_fw_read_part(const char *part_name, u64 byte_off, u32 len, void *buf)
+{
+	struct blk_desc *desc;
+	struct disk_partition info;
+	int ret;
+
+	ret = fw_partition(part_name, &desc, &info);
+	if (ret)
+		return ret;
+	return fw_blk_read(desc, &info, byte_off, len, buf);
 }
 
 /*

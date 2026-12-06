@@ -1,25 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * loki/sec/targets/mt6789/target_config.h — MT6789 (Advan X1) EL3 hook
- * addresses and ring geometry.
- *
- * BL31 addresses are inherited from old Loki
- * payload/el3/targets/mt6789/target_config.h, hardware-verified for
- * Advan X1 v4/v5, BL31 v2.4 (0x48200000). They are NOT re-proven in
- * the new fork. The packer must verify the expected opcodes at the
- * SIP entry and SIP call site before patching (fail-closed). If the
- * opcodes do not match, the patch must not be applied.
- *
- * Ring address is PROVISIONAL. The old ring was 0xBFF40000, 384 KiB,
- * inside the atf-log-reserved region (0xBFE00000..0xC0000000, 2 MiB).
- * The new ring is 512 KiB at the same base, 0xBFF40000..0xBFFC0000.
- * It fits inside the ATF log area without overlapping the ATF log
- * itself at 0xC0000000: 0xBFF40000 + 512 KiB = 0xBFFC0000, which
- * leaves 256 KiB of headroom before 0xC0000000. A 1 MiB ring would
- * end at 0xC0040000 and overlap the ATF log. The ring must fit here
- * because SMC tracing matters most on Android, where the ATF log
- * reserved-memory exposure is how the ring is read without /dev/mem.
- * The base is a single #define so it is easy to change.
+ * and Stage-2 loki_sec addresses and ring geometry.
  */
 #ifndef LOKI_SEC_TARGET_CONFIG_H
 #define LOKI_SEC_TARGET_CONFIG_H
@@ -28,7 +10,7 @@
 #define LOKI_EL3_BL31_SIP_HANDLER_RESUME	0x4820f884ULL
 #define LOKI_EL3_BL31_MMAP_ADD_DYNAMIC_REGION	0x4820bba0ULL
 #define LOKI_EL3_BL31_MMAP_REMOVE_DYNAMIC_REGION 0x4820c16cULL
-#define LOKI_EL3_BL31_LK_PHASE_FLAG	0x482436b8ULL
+#define LOKI_EL3_BL31_LK_PHASE_FLAG		0x482436b8ULL
 #define LOKI_EL3_BL31_KERNEL_BOOTED_FLAG	0x48243e10ULL
 #define LOKI_EL3_BL31_STATE_ADDR		0x48230800ULL
 
@@ -41,30 +23,29 @@
 
 /* Fail-closed stock BL31 opcode expectations */
 #define LOKI_EL3_BL31_EXPECT_SIP_ENTRY		0xd101c3ff	/* sub sp, sp, #0x70 */
-#define LOKI_EL3_BL31_EXPECT_SIP_CALL		0xd63f01e0	/* blr x15 (smc_handler64 rt_svc dispatch) */
+#define LOKI_EL3_BL31_EXPECT_SIP_CALL		0xd63f01e0	/* blr x15 */
 
-/* Encoded branches into BL31 RX tail vector (0x48220800 / 0x48220804):
- *   B  (0x48220800 - 0x4820f880 = +0x10f80 -> imm26=0x43e0) = 0x140043e0
- *   BL (0x48220804 - 0x482040fc = +0x1c708 -> imm26=0x71c2) = 0x940071c2
+/* Encoded branch into BL31 RX tail vector (0x48220800):
+ *   B (0x48220800 - 0x4820f880 = +0x10f80 -> imm26=0x43e0) = 0x140043e0
  */
 #define LOKI_EL3_BL31_PATCH_SIP_ENTRY		0x140043e0
-#define LOKI_EL3_BL31_PATCH_SIP_CALL		0x940071c2
 
-/* Trace on boot: enable SMC tracing from the first SIP call,
- * before U-Boot runs. When set, the hook's init code sets
- * trace_enabled=1 in the EL3 state, and the log function maps
- * the ring lazily on the first SMC that needs logging. This
- * proves the hook works independently of U-Boot: the early
- * SMCs (from LK, from BL31, from firmware loading) are logged
- * to the ring, and U-Boot can read the ring with `sec ring`
- * without having to enable tracing first. Set to 0 to require
- * an explicit `sec trace on` (the default in old Loki).
- * Comment this out or set to 0 to disable. */
-#define LOKI_EL3_TRACE_ON_BOOT		1
+/* Stage-2 EL3 extension slot inside unused tail of 2 MiB BL31-reserved
+ * (0x48200000..0x48400000; stock BL31 + 128 xlat tables end @ 0x482C6000;
+ * zero static refs in [0x482D0000..0x48400000), EMI-MPU Secure). */
+#define LOKI_EL3_EXT_BASE			0x48300000ULL
+#define LOKI_EL3_EXT_CODE_SIZE			0x00040000U	/* 256 KiB RX */
+#define LOKI_EL3_EXT_DATA_BASE			0x48340000ULL
+#define LOKI_EL3_EXT_DATA_SIZE			0x00010000U	/* 64 KiB RW */
+#define LOKI_EL3_EXT_RX_MT_ATTR			0x02U		/* MT_MEMORY|MT_RO|MT_SECURE|MT_EXECUTE */
+#define LOKI_EL3_EXT_RW_MT_ATTR			0x0AU		/* MT_MEMORY|MT_RW|MT_SECURE|MT_EXECUTE_NEVER */
+#define LOKI_EL3_STAGE_MAX_SIZE			0x00040000U	/* 256 KiB max single STAGE_COPY */
 
-/* SMC trace ring: 512 KiB at 0xBFF40000. PROVISIONAL, see header comment.
+/* U-Boot entry PA so bl31_hook distinguishes U-Boot handoff from OS boot */
+#define LOKI_EL3_UBOOT_PHYS_BASE		0x60000000ULL
+
+/* SMC trace ring: 512 KiB at 0xBFF40000 inside atf-log-reserved.
  * Early ring: 64 KiB at ring base. Continuous ring: 448 KiB at base + 64 KiB.
- * Ends at 0xBFFC0000, before the ATF log at 0xC0000000. No overlap.
  */
 #define LOKI_EL3_RING_PHYS			0xBFF40000ULL
 #define LOKI_EL3_RING_MT_ATTR			0x19U

@@ -247,6 +247,10 @@ __weak int loki_fw_boot_load(void)
 	return 0;
 }
 
+__weak void loki_sec_boot_lock(void)
+{
+}
+
 #ifdef CONFIG_ARMV8_SWITCH_TO_EL1
 __weak void *loki_fw_el1_entry(void *fdt, void *kernel_ep)
 {
@@ -286,6 +290,9 @@ static void boot_jump_linux(struct bootm_headers *images, int flag)
 	debug("## Transferring control to Linux (at address %lx)...\n",
 		(ulong) kernel_entry);
 	bootstage_mark(BOOTSTAGE_ID_RUN_OS);
+
+	if (!(flag & BOOTM_STATE_OS_FAKE_GO))
+		loki_sec_boot_lock();
 
 	bootm_final(flag);
 	cleanup_before_linux();

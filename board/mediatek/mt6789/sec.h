@@ -22,6 +22,11 @@
 
 #include <linux/types.h>
 
+/* Stage-2 EL3 extension (`loki_sec` subpartition) placement & budget.
+ * Must match loki/sec/targets/mt6789/target_config.h and board.json. */
+#define LOKI_SEC_EXT_BASE		0x48300000ULL
+#define LOKI_SEC_EXT_MAX_SIZE		0x00040000U	/* 256 KiB */
+
 /* Ring geometry. Must match the EL3 hook. */
 #define LOKI_SEC_RING_PHYS		0xBFF40000ULL
 #define LOKI_SEC_RING_SIZE		0x00080000U	/* 512 KiB */
@@ -84,6 +89,16 @@ int loki_sec_early_enable(void);
  * off is a byte offset in the 512 KiB ring, len is the byte count
  * (must be a multiple of 24 and fit in the ring). */
 int loki_sec_ring_read(u64 off, u64 *buf, u32 len);
+
+/* Returns 1 if Stage-2 (`loki_sec`) is loaded and active in EL3. */
+int loki_sec_is_ext_loaded(void);
+
+/* Load Stage-2 (`loki_sec` subpartition) from active lk_<slot>/lk storage
+ * via STAGE_COPY + EXT_LOAD if not already loaded. Returns 0 on success. */
+int loki_sec_load_stage2(void);
+
+/* Lock privileged EL3 commands before handing control to Linux. */
+int loki_sec_lock_os(void);
 
 /* Open/close BL31's LK-stage firmware SMC gate (0x482436b8).
  * Returns 0 on success, negative on error. */

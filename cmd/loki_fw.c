@@ -121,8 +121,12 @@ static int loki_fw_sec_state(void)
 static int loki_fw_sec_set(int on)
 {
 #if IS_ENABLED(CONFIG_LOKI_SEC)
-	if (on)
+	if (on) {
+		int ret = loki_sec_load_stage2();
+		if (ret)
+			return ret;
 		return loki_sec_enable(LOKI_SEC_FILTER_DEFAULT);
+	}
 	return loki_sec_disable();
 #else
 	return -ENODEV;

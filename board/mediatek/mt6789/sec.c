@@ -7,14 +7,19 @@
  * in the `para` partition, and enables tracing early when configured.
  */
 #include <blk.h>
+#include <cpu_func.h>
+#include <env.h>
 #include <errno.h>
 #include <log.h>
 #include <malloc.h>
 #include <part.h>
 #include <u-boot/crc.h>
+#include <asm/io.h>
 #include <asm/ptrace.h>
 #include <asm/system.h>
+#include <linux/kernel.h>
 #include <linux/string.h>
+#include "firmware.h"
 #include "sec.h"
 
 /* Loki EL3 commands, from loki/sec/el3_abi.h. Must match. */
@@ -25,7 +30,30 @@
 #define LOKI_EL3_CMD_READ_RING		3U
 #define LOKI_EL3_CMD_FREEZE_EARLY	4U
 #define LOKI_EL3_CMD_FW_GATE		5U
+#define LOKI_EL3_CMD_STAGE_COPY		8U
+#define LOKI_EL3_CMD_EXT_LOAD		9U
+#define LOKI_EL3_CMD_LOCK_OS		10U
 #define LOKI_EL3_MAGIC			0x4C4F4B49U
+#define LOKI_EL3_ST_EXT_LOADED		(1U << 4)
+
+#define LOKI_SUBPART_MAGIC		0x494B4F4CU	/* "LOKI" */
+#define LOKI_SUBPART_VERSION		3U
+#define BCB_OFF				2048U
+#define BCB_MAGIC			0x42414342U	/* "BCAB" */
+
+struct loki_subpart_hdr {
+	u32 magic;
+	u32 version;
+	u8 build_id[32];
+	u32 flags;
+	u32 payload_off;
+	u32 payload_sz;
+	u32 crc32;
+	u8 reserved[8];
+};
+
+_Static_assert(sizeof(struct loki_subpart_hdr) == 64U,
+	       "loki_subpart_hdr must be 64 bytes");
 
 int loki_sec_smc(u32 cmd, u64 a1, u64 a2, u64 a3,
 		 u64 *out1, u64 *out2, u64 *out3)
@@ -201,6 +229,170 @@ int loki_sec_cfg_write(const struct loki_sec_cfg *cfg_in)
 	return 0;
 }
 
+int loki_sec_is_ext_loaded(void)
+{
+	u32 status = 0;
+
+	if (loki_sec_status(&status, NULL) != 0)
+		return 0;
+	return (status & LOKI_EL3_ST_EXT_LOADED) != 0U;
+}
+
+static int sec_resolve_lk_part(char *part_out, size_t part_sz)
+{
+	const char *slot = env_get("android_slot");
+	u8 probe;
+
+	if (slot && (strcmp(slot, "_b") == 0 || strcmp(slot, "b") == 0)) {
+		strlcpy(part_out, "lk_b", part_sz);
+		if (loki_fw_read_part(part_out, 0, 1, &probe) == 0)
+			return 0;
+	} else if (slot && (strcmp(slot, "_a") == 0 || strcmp(slot, "a") == 0)) {
+		strlcpy(part_out, "lk_a", part_sz);
+		if (loki_fw_read_part(part_out, 0, 1, &probe) == 0)
+			return 0;
+	} else {
+		u8 bcb[32];
+
+		if (loki_fw_read_part("misc", BCB_OFF, sizeof(bcb), bcb) == 0) {
+			u32 magic = *(u32 *)(bcb + 4);
+			u32 crc_stored = *(u32 *)(bcb + 28);
+			u32 crc = crc32(0, bcb, 28);
+
+			if (magic == BCB_MAGIC && bcb[8] == 1 && crc == crc_stored) {
+				u16 pri_a = *(u16 *)(bcb + 12) & 0xfU;
+				u16 pri_b = *(u16 *)(bcb + 14) & 0xfU;
+
+				strlcpy(part_out, (pri_a < pri_b) ? "lk_b" : "lk_a",
+					part_sz);
+				if (loki_fw_read_part(part_out, 0, 1, &probe) == 0)
+					return 0;
+			}
+		}
+	}
+
+	strlcpy(part_out, "lk", part_sz);
+	if (loki_fw_read_part(part_out, 0, 1, &probe) == 0)
+		return 0;
+	return -ENODEV;
+}
+
+int loki_sec_load_stage2(void)
+{
+	struct loki_subpart_hdr loki_hdr;
+	const struct loki_subpart_hdr *sec_hdr;
+	u32 raw_max = (u32)sizeof(struct loki_subpart_hdr) + LOKI_SEC_EXT_MAX_SIZE;
+	char part_name[16];
+	u8 *raw = NULL;
+	u8 *stage = NULL;
+	u32 copy_sz, alloc_sz, calc_crc;
+	int loaded, ret;
+
+	if (!loki_sec_is_present())
+		return -ENODEV;
+	if (loki_sec_is_ext_loaded())
+		return 0;
+
+	ret = sec_resolve_lk_part(part_name, sizeof(part_name));
+	if (ret != 0)
+		return ret;
+
+	ret = loki_fw_load_head(part_name, "loki", &loki_hdr, sizeof(loki_hdr));
+	if (ret < (int)sizeof(loki_hdr))
+		return ret < 0 ? ret : -EINVAL;
+	if (loki_hdr.magic != LOKI_SUBPART_MAGIC ||
+	    loki_hdr.version != LOKI_SUBPART_VERSION) {
+		log_err("loki sec: bad 'loki' header in %s\n", part_name);
+		return -EINVAL;
+	}
+
+	raw = malloc(raw_max);
+	if (!raw)
+		return -ENOMEM;
+
+	loaded = loki_fw_load(part_name, "loki_sec", raw, raw_max);
+	if (loaded < (int)sizeof(*sec_hdr)) {
+		ret = loaded < 0 ? loaded : -EINVAL;
+		goto out_free_raw;
+	}
+
+	sec_hdr = (const struct loki_subpart_hdr *)raw;
+	if (sec_hdr->magic != LOKI_SUBPART_MAGIC ||
+	    sec_hdr->version != LOKI_SUBPART_VERSION) {
+		log_err("loki sec: bad 'loki_sec' header in %s\n", part_name);
+		ret = -EINVAL;
+		goto out_free_raw;
+	}
+	if (memcmp(sec_hdr->build_id, loki_hdr.build_id, 32) != 0) {
+		log_err("loki sec: build_id mismatch between 'loki' and 'loki_sec'\n");
+		ret = -EACCES;
+		goto out_free_raw;
+	}
+	if (sec_hdr->payload_off < sizeof(*sec_hdr) ||
+	    sec_hdr->payload_sz < 16U ||
+	    sec_hdr->payload_sz > LOKI_SEC_EXT_MAX_SIZE ||
+	    sec_hdr->payload_off + sec_hdr->payload_sz > (u32)loaded) {
+		log_err("loki sec: invalid 'loki_sec' payload bounds\n");
+		ret = -EINVAL;
+		goto out_free_raw;
+	}
+	calc_crc = crc32(0, raw + sec_hdr->payload_off, sec_hdr->payload_sz);
+	if (calc_crc != sec_hdr->crc32) {
+		log_err("loki sec: 'loki_sec' CRC32 mismatch (0x%08x != 0x%08x)\n",
+			calc_crc, sec_hdr->crc32);
+		ret = -EILSEQ;
+		goto out_free_raw;
+	}
+
+	copy_sz = ALIGN(sec_hdr->payload_sz, 4U);
+	alloc_sz = ALIGN(copy_sz, 4096U);
+	stage = memalign(4096, alloc_sz);
+	if (!stage) {
+		ret = -ENOMEM;
+		goto out_free_raw;
+	}
+	memset(stage, 0, alloc_sz);
+	memcpy(stage, raw + sec_hdr->payload_off, sec_hdr->payload_sz);
+	flush_dcache_range((unsigned long)stage, (unsigned long)stage + alloc_sz);
+
+	ret = loki_sec_smc(LOKI_EL3_CMD_STAGE_COPY, LOKI_SEC_EXT_BASE,
+			   (u64)virt_to_phys(stage), copy_sz,
+			   NULL, NULL, NULL);
+	memset(stage, 0, alloc_sz);
+	free(stage);
+	if (ret != 0) {
+		log_err("loki sec: STAGE_COPY failed: %d\n", ret);
+		goto out_free_raw;
+	}
+
+	ret = loki_sec_smc(LOKI_EL3_CMD_EXT_LOAD, sec_hdr->payload_sz,
+			   0, 0, NULL, NULL, NULL);
+	if (ret != 0) {
+		log_err("loki sec: EXT_LOAD failed: %d\n", ret);
+		goto out_free_raw;
+	}
+
+	log_info("loki sec: loaded Stage-2 from %s (%u bytes)\n",
+		 part_name, sec_hdr->payload_sz);
+	ret = 0;
+
+out_free_raw:
+	free(raw);
+	return ret;
+}
+
+int loki_sec_lock_os(void)
+{
+	if (!loki_sec_is_present())
+		return -ENODEV;
+	return loki_sec_smc(LOKI_EL3_CMD_LOCK_OS, 0, 0, 0, NULL, NULL, NULL);
+}
+
+void loki_sec_boot_lock(void)
+{
+	(void)loki_sec_lock_os();
+}
+
 int loki_sec_early_enable(void)
 {
 	struct loki_sec_cfg cfg;
@@ -216,6 +408,11 @@ int loki_sec_early_enable(void)
 	if (!loki_sec_is_present()) {
 		log_warning("loki sec: enabled in para but hook not present\n");
 		return -ENODEV;
+	}
+	ret = loki_sec_load_stage2();
+	if (ret != 0) {
+		log_warning("loki sec: Stage-2 load failed: %d\n", ret);
+		return ret;
 	}
 	ret = loki_sec_enable(cfg.filter_mask ? cfg.filter_mask :
 			      LOKI_SEC_FILTER_DEFAULT);

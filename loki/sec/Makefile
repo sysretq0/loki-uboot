@@ -1,10 +1,9 @@
 # loki/sec/Makefile — Build the EL3 BL31 Stage-1 hook and the bl2_ext cave patcher.
 #
-# Two outputs:
-#   $(BUILD_DIR)/loki-sec-hook.bin  — the BL31 hook blob (2 KiB budget).
-#   $(BUILD_DIR)/bl2_ext_cave.bin  — the bl2_ext hook, with the BL31 hook
-#     blob embedded, injected into a dead-code cave in bl2_ext (5888 B budget).
-#     bl2_ext runs it when it loads BL31, and it patches BL31 in memory.
+# Three outputs:
+#   $(BUILD_DIR)/loki-sec-hook.bin  — Stage-1 BL31 hook blob (2 KiB budget).
+#   $(BUILD_DIR)/bl2_ext_cave.bin   — bl2_ext patcher embedding loki-sec-hook.bin (5888 B budget).
+#   $(BUILD_DIR)/el3_ext.bin        — Stage-2 EL3 extension packed as `loki_sec` subpartition.
 #
 # Usage:
 #   make -C loki/sec CROSS_COMPILE=aarch64-none-linux-gnu- BUILD_DIR=build
@@ -32,7 +31,7 @@ CC := $(CROSS_COMPILE)gcc
 LD := $(CROSS_COMPILE)ld
 OBJCOPY := $(CROSS_COMPILE)objcopy
 
-CFLAGS := -O2 -fno-pie -fno-pic -mgeneral-regs-only -mstrict-align \
+CFLAGS := -Os -fno-pie -fno-pic -mgeneral-regs-only -mstrict-align \
 	-ffreestanding -nostdlib -nostartfiles -Wall -Werror \
 	-march=armv8-a -mcpu=generic \
 	-I. -Itargets/$(TARGET)
@@ -43,15 +42,17 @@ ASFLAGS := -fno-pie -fno-pic -mgeneral-regs-only -mstrict-align \
 	-I. -Itargets/$(TARGET)
 
 OBJS := $(BUILD_DIR)/bl31_hook.o $(BUILD_DIR)/bl31_hook_asm.o
+EXT_OBJS := $(BUILD_DIR)/el3_ext.o $(BUILD_DIR)/sec_main.o
+EXT_BUDGET := 262144
 
 ifeq ($(LOKI_SEC),0)
 all:
 	@echo "loki/sec: LOKI_SEC=0, sec disabled, skipping EL3 hook build"
 else
-all: $(BUILD_DIR)/loki-sec-hook.bin $(BUILD_DIR)/bl2_ext_cave.bin
+all: $(BUILD_DIR)/loki-sec-hook.bin $(BUILD_DIR)/bl2_ext_cave.bin $(BUILD_DIR)/el3_ext.bin
 endif
 
-$(BUILD_DIR)/bl31_hook.o: bl31_hook.c el3_abi.h targets/$(TARGET)/target_config.h
+$(BUILD_DIR)/bl31_hook.o: bl31_hook.c el3_abi.h sec_internal.h targets/$(TARGET)/target_config.h
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -90,6 +91,26 @@ $(BUILD_DIR)/bl2_ext_cave.bin: $(BUILD_DIR)/bl2_ext_cave.elf
 		exit 1; \
 	fi; \
 	echo "bl2_ext_cave.bin: $$size bytes (budget $(BL2_CAVE_SIZE))"
+
+$(BUILD_DIR)/el3_ext.o: el3_ext.S el3_abi.h targets/$(TARGET)/target_config.h
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/sec_main.o: sec_main.c el3_abi.h sec_internal.h targets/$(TARGET)/target_config.h
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/el3_ext.elf: $(EXT_OBJS) sec.ld
+	$(LD) -T sec.ld -o $@ $(EXT_OBJS)
+
+$(BUILD_DIR)/el3_ext.bin: $(BUILD_DIR)/el3_ext.elf
+	$(OBJCOPY) -O binary $< $@
+	@size=$$(stat -c%s $@); \
+	if [ $$size -gt $(EXT_BUDGET) ]; then \
+		echo "FATAL: el3_ext.bin is $$size bytes, over the $(EXT_BUDGET) B budget." >&2; \
+		exit 1; \
+	fi; \
+	echo "el3_ext.bin: $$size bytes (budget $(EXT_BUDGET))"
 
 clean:
 	rm -rf $(BUILD_DIR)

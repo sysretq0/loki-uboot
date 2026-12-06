@@ -54,6 +54,13 @@
 int loki_fw_load(const char *part_name, const char *image_name,
 		 void *dest, u32 max_size);
 
+/* Read up to read_size prefix bytes from a named mkimg sub-image. */
+int loki_fw_load_head(const char *part_name, const char *image_name,
+		      void *dest, u32 read_size);
+
+/* Read raw bytes at byte_off from a named partition on scsi 2. */
+int loki_fw_read_part(const char *part_name, u64 byte_off, u32 len, void *buf);
+
 /*
  * loki_fw_load_scp - EL2 phase: stage the SCP (tinysys) firmware.
  *

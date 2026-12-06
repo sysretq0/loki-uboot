@@ -174,15 +174,15 @@ def derive_build_id(board):
     return "%s-%s" % (rev, board)
 
 
-def make_loki_subpart(raw_payload, build_id, maddr=0):
+def make_loki_subpart(raw_payload, build_id, maddr=0, name=mkimg.LOKI_SUBPART_NAME):
     hdr = mkimg.build_loki_subpart_header(build_id, raw_payload)
     blob = hdr + raw_payload
     return Subpartition(
-        name="loki",
+        name=name,
         offset=0,
         dsize=len(blob),
         align=16,
-        header=mkimg.build_mkimg_header("loki", len(blob), align=16, maddr=maddr),
+        header=mkimg.build_mkimg_header(name, len(blob), align=16, maddr=maddr),
         data=bytearray(blob),
         is_primary=False,
     )
@@ -190,7 +190,7 @@ def make_loki_subpart(raw_payload, build_id, maddr=0):
 
 def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
          allow_no_cert=False, allow_no_patches=False, stub_path=None,
-         sec_cave_path=None):
+         sec_cave_path=None, sec_bin_path=None):
     data = load_board(board)
     container_size = parse_int(data["container_size"])
 
@@ -226,9 +226,26 @@ def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
         if not sec_cave_raw:
             raise PackError("bl2_ext cave binary is empty: %s" % sec_cave_path)
 
+    sec_raw = b""
+    if sec_bin_path:
+        el3_cfg = data.get("el3") or {}
+        if "ext_max_size" not in el3_cfg or "ext_load_addr" not in el3_cfg:
+            raise PackError("board '%s' lacks el3 Stage-2 config for --sec-bin" % board)
+        ext_max = parse_int(el3_cfg["ext_max_size"])
+        with open(sec_bin_path, "rb") as f:
+            sec_raw = f.read()
+        if len(sec_raw) < 16 or sec_raw[4:8] != b"LK3X":
+            raise PackError("el3_ext.bin missing LK3X header: %s" % sec_bin_path)
+        if len(sec_raw) > ext_max:
+            raise PackError("el3_ext.bin is %d bytes, over budget %d"
+                            % (len(sec_raw), ext_max))
+
     stock = Container.parse(stock_raw)
     if stock.has("loki"):
         raise PackError("stock container already has a 'loki' subpartition")
+    if stock.has(mkimg.LOKI_SEC_SUBPART_NAME):
+        raise PackError("stock container already has a '%s' subpartition"
+                        % mkimg.LOKI_SEC_SUBPART_NAME)
     if stock.find_subpartition("lk") is None:
         raise PackError("stock container needs a 'lk' subpartition")
 
@@ -292,24 +309,34 @@ def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
     # subpartition itself needs 512 mkimg header + 64 Loki
     # header, and its payload is padded to 16 bytes.
     occupied = len(Container(stock.subpartitions).to_bytes())
-    available = container_size - occupied - mkimg.MKIMG_HDR_SZ - mkimg.LOKI_HEADER.size
+    sec_occupied = 0
+    if sec_raw:
+        sec_blob_aligned = ((mkimg.LOKI_HEADER.size + len(sec_raw) + 15) // 16) * 16
+        sec_occupied = mkimg.MKIMG_HDR_SZ + sec_blob_aligned
+    available = (container_size - occupied - sec_occupied -
+                 mkimg.MKIMG_HDR_SZ - mkimg.LOKI_HEADER.size)
     available = (available // 16) * 16
     if len(uboot_raw) > available:
         raise PackError(
             "u-boot.bin is %d bytes, over the free space %d bytes "
-            "(container %d - occupied %d - mkimg header %d - Loki header %d)"
-            % (len(uboot_raw), available, container_size, occupied,
+            "(container %d - occupied %d - loki_sec %d - mkimg header %d - Loki header %d)"
+            % (len(uboot_raw), available, container_size, occupied, sec_occupied,
                mkimg.MKIMG_HDR_SZ, mkimg.LOKI_HEADER.size))
     print("pack.py: free space for u-boot: %d bytes "
-          "(container %d - occupied %d - headers %d)"
-          % (available, container_size, occupied,
+          "(container %d - occupied %d - loki_sec %d - headers %d)"
+          % (available, container_size, occupied, sec_occupied,
              mkimg.MKIMG_HDR_SZ + mkimg.LOKI_HEADER.size))
 
     build_id = derive_build_id(board)
     lk_maddr = parse_int(data["lk"]["load_addr"]) & 0xFFFFFFFF
 
     subparts = list(stock.subpartitions)
-    subparts.append(make_loki_subpart(uboot_raw, build_id, maddr=lk_maddr))
+    subparts.append(make_loki_subpart(uboot_raw, build_id, maddr=lk_maddr,
+                                      name=mkimg.LOKI_SUBPART_NAME))
+    if sec_raw:
+        ext_maddr = parse_int(data["el3"]["ext_load_addr"]) & 0xFFFFFFFF
+        subparts.append(make_loki_subpart(sec_raw, build_id, maddr=ext_maddr,
+                                          name=mkimg.LOKI_SEC_SUBPART_NAME))
 
     Container(subparts).normalize_list_end()
     blob = Container(subparts).to_bytes()
@@ -323,9 +350,31 @@ def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
         os.makedirs(out_dir, exist_ok=True)
     with open(out_path, "wb") as f:
         f.write(blob)
+    sec_msg = (", %s %d bytes" % (mkimg.LOKI_SEC_SUBPART_NAME, len(sec_raw))
+               if sec_raw else "")
     print("pack.py: %s packed (subpartition, build_id=%s, %d bytes, "
-          "u-boot %d bytes)" % (board, build_id, len(blob), len(uboot_raw)))
+          "u-boot %d bytes%s)" % (board, build_id, len(blob), len(uboot_raw), sec_msg))
     return build_id
+
+
+def _verify_loki_subpart(cont, name, max_payload):
+    sp = cont.find_subpartition(name)
+    raw_sp = cont.find(name)
+    version, build_id, _flags, pay_off, pay_sz, hdr_crc = \
+        mkimg.parse_loki_subpart_full(raw_sp)
+    if version != mkimg.LOKI_SUBPART_VERSION:
+        raise PackError("verify: '%s' has Loki header version %d, expected %d"
+                        % (name, version, mkimg.LOKI_SUBPART_VERSION))
+    if pay_sz == 0 or pay_sz > max_payload:
+        raise PackError("verify: '%s' payload size %d outside 1..%d"
+                        % (name, pay_sz, max_payload))
+    if pay_off + pay_sz != len(raw_sp):
+        raise PackError("verify: '%s' payload length mismatch" % name)
+    actual_crc = zlib.crc32(raw_sp[pay_off:pay_off + pay_sz]) & 0xFFFFFFFF
+    if actual_crc != hdr_crc:
+        raise PackError("verify: '%s' CRC32 mismatch (0x%08x != 0x%08x)"
+                        % (name, actual_crc, hdr_crc))
+    return build_id, pay_off, pay_sz, raw_sp, sp.maddr
 
 
 def verify(board, path):
@@ -343,21 +392,8 @@ def verify(board, path):
     if "lk" not in cont.names():
         raise PackError("verify: subpartition mode must keep stock 'lk'")
 
-    raw_sp = cont.find("loki")
-    version, build_id, _flags, pay_off, pay_sz, hdr_crc = \
-        mkimg.parse_loki_subpart_full(raw_sp)
-    if version != mkimg.LOKI_SUBPART_VERSION:
-        raise PackError("verify: 'loki' has Loki header version %d, expected %d"
-                        % (version, mkimg.LOKI_SUBPART_VERSION))
-    if pay_sz == 0 or pay_sz > container_size:
-        raise PackError("verify: 'loki' payload size %d outside 1..%d"
-                        % (pay_sz, container_size))
-    if pay_off + pay_sz != len(raw_sp):
-        raise PackError("verify: 'loki' payload length mismatch")
-    actual_crc = zlib.crc32(raw_sp[pay_off:pay_off + pay_sz]) & 0xFFFFFFFF
-    if actual_crc != hdr_crc:
-        raise PackError("verify: 'loki' CRC32 mismatch (0x%08x != 0x%08x)"
-                        % (actual_crc, hdr_crc))
+    build_id, _pay_off, pay_sz, _raw_sp, _loki_maddr = \
+        _verify_loki_subpart(cont, "loki", container_size)
 
     cert_mode = (data.get("cert") or {}).get("mode")
     if cert_mode in cert2.CERT_BYPASS_MODES:
@@ -395,12 +431,14 @@ def verify(board, path):
     # (`stp x29, x30, [sp, #-32]!`, opcode 0xa9be7bfd). If the image
     # was packed without --sec-cave, this is a warning, not an error.
     bl2_sp = cont.find_subpartition("bl2_ext")
+    el3_hook_installed = False
     if bl2_sp is not None:
         cave_off, _cave_budget, hook_off, _stock = el3_values(data)
         patched_bl = encode_bl(hook_off, cave_off)
         if bl2_sp.data[hook_off:hook_off + 4] == patched_bl:
             cave = bl2_sp.data[cave_off:cave_off + 4]
             if cave == bytes.fromhex("fd7bbea9"):
+                el3_hook_installed = True
                 print("verify: EL3 hook OK (bl2_ext bl 0x%x -> cave 0x%x, "
                       "hook present)" % (hook_off, cave_off))
             else:
@@ -408,6 +446,27 @@ def verify(board, path):
                       "not start with the hook entry (got %s)" % cave.hex())
         else:
             print("verify: EL3 hook not installed (bl2_ext not patched)")
+
+    sec_name = mkimg.LOKI_SEC_SUBPART_NAME
+    if el3_hook_installed and sec_name not in cont.names():
+        raise PackError("verify: EL3 Stage-1 hook installed but missing '%s' subpartition"
+                        % sec_name)
+    if sec_name in cont.names():
+        el3_cfg = data.get("el3") or {}
+        sec_budget = parse_int(el3_cfg["ext_max_size"])
+        sec_expected_maddr = parse_int(el3_cfg["ext_load_addr"]) & 0xFFFFFFFF
+        sec_bid, sec_off, sec_sz, sec_raw_sp, sec_maddr = \
+            _verify_loki_subpart(cont, sec_name, sec_budget)
+        if sec_bid != build_id:
+            raise PackError("verify: '%s' build_id mismatch (%s != %s)"
+                            % (sec_name, sec_bid.hex(), build_id.hex()))
+        if sec_maddr != sec_expected_maddr:
+            raise PackError("verify: '%s' maddr 0x%08x != expected 0x%08x"
+                            % (sec_name, sec_maddr, sec_expected_maddr))
+        if sec_sz < 16 or sec_raw_sp[sec_off + 4:sec_off + 8] != b"LK3X":
+            raise PackError("verify: '%s' payload missing LK3X Stage-2 header" % sec_name)
+        print("verify: %s OK (%d bytes, maddr=0x%08x, build_id match)"
+              % (sec_name, sec_sz, sec_maddr))
 
     print("verify: %s OK (subpartition, build_id sha256 %s, u-boot %d bytes)"
           % (board, build_id.hex(), pay_sz))
@@ -422,6 +481,7 @@ def main(argv=None):
     ap.add_argument("--uboot", help="u-boot.bin to pack as the 'loki' subpartition")
     ap.add_argument("--stub", help="loki-stub.bin to inject into the LK cave")
     ap.add_argument("--sec-cave", help="bl2_ext_cave.bin to inject into bl2_ext (EL3 hook)")
+    ap.add_argument("--sec-bin", help="el3_ext.bin to pack as the 'loki_sec' subpartition")
     ap.add_argument("--verify", metavar="FILE", help="verify a packed container")
     ap.add_argument("--strict-sha", action="store_true",
                     help="verify stock SHA-256 matches board.json")
@@ -442,7 +502,8 @@ def main(argv=None):
              allow_no_cert=args.allow_no_cert,
              allow_no_patches=args.allow_no_patches,
              stub_path=args.stub,
-             sec_cave_path=args.sec_cave)
+             sec_cave_path=args.sec_cave,
+             sec_bin_path=args.sec_bin)
         return 0
     except (PackError, MkimgError, patches.PatchVerificationError,
             cert2.Cert2VerificationError) as e:

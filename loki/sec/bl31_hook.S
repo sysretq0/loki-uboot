@@ -12,17 +12,10 @@
  *   - Inits the EL3 state on first call (zeroes 64 bytes, sets init flag).
  *   - If the FID is Loki's private SiP FID (0x82000FF0), jumps to the
  *     ctrl trampoline, which calls loki_el3_ctrl_dispatch.
- *   - Otherwise, if tracing is enabled, calls the stock SIP handler
- *     and then logs the SMC (FID, args, return values) via
- *     loki_el3_log_smc. If tracing is off, calls the stock handler
- *     directly with no logging.
- *
- * Only the SIP entry is patched in this version. That captures the
- * SiP firmware loading SMCs (SCP 0xC200040F, SPM 0x82000410, modem
- * 0xC200040B) and any other SiP SMCs, from both normal world and
- * secure world (the NS flag in the record distinguishes them).
- * The universal tap (patching smc_handler64 to capture PSCI and all
- * other SMCs) is a later enhancement, not implemented here.
+ *   - Marks U-Boot boot stage when 0xC2000115 targets U-Boot PA so Stage-2
+ *     loading stays allowed during U-Boot and locks cleanly before Linux.
+ *   - Otherwise, if tracing is enabled and the ring is mapped, calls the
+ *     stock SIP handler and logs the SMC via loki_el3_log_smc.
  *
  * The hook must fit in the 2 KiB BL31 RX tail budget.
  */
@@ -42,25 +35,15 @@ loki_el3_sip_entry:
 	/* Init the EL3 state on first call. */
 	mov	x8, #(LOKI_EL3_BL31_STATE_ADDR & 0xffff)
 	movk	x8, #((LOKI_EL3_BL31_STATE_ADDR >> 16) & 0xffff), lsl #16
-	/* The init flag lives just before the state; use the state word
-	 * itself as the flag: if the whole state is zero, init it.
-	 * Simpler: always check a dedicated flag word at state + 56. */
-	ldr	w9, [x8, #56]
+	/* Init the EL3 state on first call (init_done lives at +60). */
+	ldr	w9, [x8, #60]
 	cbnz	w9, .Lstate_ready
 	stp	xzr, xzr, [x8, #0]
 	stp	xzr, xzr, [x8, #16]
 	stp	xzr, xzr, [x8, #32]
 	stp	xzr, xzr, [x8, #48]
 	mov	w9, #1
-	str	w9, [x8, #56]
-#ifdef LOKI_EL3_TRACE_ON_BOOT
-	/* Trace on boot: enable tracing from the first SIP call,
-	 * before U-Boot runs. The ring is mapped lazily by
-	 * loki_el3_log_smc on the first SMC that needs logging.
-	 * This proves the hook works independently of U-Boot. */
-	mov	w9, #1
-	str	w9, [x8, #0]
-#endif
+	str	w9, [x8, #60]
 	dmb	ishst
 .Lstate_ready:
 	/* Is this Loki's private FID? Mask off bit 30 (32/64-bit flag). */
@@ -70,11 +53,38 @@ loki_el3_sip_entry:
 	cmp	w9, w8
 	b.eq	loki_el3_ctrl_trampoline
 
-	/* Not Loki's FID. If tracing is on, wrap the stock call and log. */
+	/*
+	 * Detect loki-stub's handoff SMC (0xC2000115 -> U-Boot PA) while
+	 * stock KERNEL_BOOTED_FLAG is still 0 so Stage-2 / FW_GATE stay
+	 * unlocked inside U-Boot while stealth LK->Android locks immediately.
+	 */
+	mov	w8, #(LOKI_EL3_FID_KERNEL_BOOT32 & 0xffff)
+	movk	w8, #((LOKI_EL3_FID_KERNEL_BOOT32 >> 16) & 0xffff), lsl #16
+	cmp	w9, w8
+	b.ne	.Lcheck_trace
+	mov	x8, #(LOKI_EL3_BL31_KERNEL_BOOTED_FLAG & 0xffff)
+	movk	x8, #((LOKI_EL3_BL31_KERNEL_BOOTED_FLAG >> 16) & 0xffff), lsl #16
+	ldrb	w9, [x8]
+	cbnz	w9, .Lcheck_trace
+	mov	x8, #(LOKI_EL3_UBOOT_PHYS_BASE & 0xffff)
+	movk	x8, #((LOKI_EL3_UBOOT_PHYS_BASE >> 16) & 0xffff), lsl #16
+	cmp	x1, x8
+	b.ne	.Lcheck_trace
 	mov	x8, #(LOKI_EL3_BL31_STATE_ADDR & 0xffff)
 	movk	x8, #((LOKI_EL3_BL31_STATE_ADDR >> 16) & 0xffff), lsl #16
-	ldr	w9, [x8]
-	cbnz	w9, .Lwrap_trace_sip
+	ldr	w9, [x8, #56]
+	cbnz	w9, .Lcheck_trace
+	mov	w9, #1				/* LOKI_BOOT_STAGE_UBOOT */
+	str	w9, [x8, #56]
+	dmb	ishst
+
+.Lcheck_trace:
+	/* Trace only once Stage-2 has enabled tracing AND mapped the ring. */
+	mov	x8, #(LOKI_EL3_BL31_STATE_ADDR & 0xffff)
+	movk	x8, #((LOKI_EL3_BL31_STATE_ADDR >> 16) & 0xffff), lsl #16
+	ldp	w9, w10, [x8]
+	cbz	w9, .Lcall_stock_sip
+	cbnz	w10, .Lwrap_trace_sip
 .Lcall_stock_sip:
 	.word	LOKI_EL3_BL31_EXPECT_SIP_ENTRY
 	b	loki_bl31_sip_handler_resume

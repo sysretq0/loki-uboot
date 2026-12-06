@@ -129,7 +129,11 @@ if [ "$SEC_ENABLED" = 1 ]; then
         echo "FATAL: $OUT/sec/bl2_ext_cave.bin is missing. The sec hook must be built before pack." >&2
         exit 1
     }
-    SEC_CAVE_ARGS=(--sec-cave "$OUT/sec/bl2_ext_cave.bin")
+    [ -f "$OUT/sec/el3_ext.bin" ] || {
+        echo "FATAL: $OUT/sec/el3_ext.bin is missing. Stage-2 loki_sec must be built before pack." >&2
+        exit 1
+    }
+    SEC_CAVE_ARGS=(--sec-cave "$OUT/sec/bl2_ext_cave.bin" --sec-bin "$OUT/sec/el3_ext.bin")
 fi
 PACKED="$OUT/lk_loki.img"
 echo "== Packing $PACKED =="

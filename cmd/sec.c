@@ -60,6 +60,13 @@ static int sec_set_enabled(int enable)
 		       enable);
 		return CMD_RET_SUCCESS;
 	}
+	if (enable) {
+		ret = loki_sec_load_stage2();
+		if (ret) {
+			printf("sec: load Stage-2 failed: %d\n", ret);
+			return CMD_RET_FAILURE;
+		}
+	}
 	ret = enable ? loki_sec_enable(cfg.filter_mask) : loki_sec_disable();
 	if (ret) {
 		printf("sec: %s tracing failed: %d\n", enable ? "enable" : "disable", ret);
@@ -83,6 +90,8 @@ static int do_sec_status(void)
 	if (loki_sec_is_present()) {
 		ret = loki_sec_status(&status, &seq);
 		if (ret == 0) {
+			printf("  stage2 loaded: %s\n",
+			       (status & (1U << 4)) ? "yes" : "no");
 			printf("  tracing: %s\n", (status & 1U) ? "on" : "off");
 			printf("  ring mapped: %s\n", (status & 2U) ? "yes" : "no");
 			printf("  early frozen: %s\n", (status & 4U) ? "yes" : "no");
@@ -248,6 +257,13 @@ static int do_sec_ring(int n, int filter)
 		printf("sec: hook not present\n");
 		return CMD_RET_FAILURE;
 	}
+	if (!loki_sec_is_ext_loaded()) {
+		ret = loki_sec_load_stage2();
+		if (ret) {
+			printf("sec: load Stage-2 failed: %d\n", ret);
+			return CMD_RET_FAILURE;
+		}
+	}
 	/* Early ring first: all records, it holds the firmware
 	 * loading SMCs. Then the continuous ring: last n. */
 	ret = sec_dump_ring(0, LOKI_SEC_EARLY_CAPACITY, "early", -1, filter);
@@ -265,6 +281,16 @@ static int do_sec(struct cmd_tbl *cmdtp, int flag, int argc,
 
 	if (!strcmp(argv[1], "status"))
 		return do_sec_status();
+
+	if (!strcmp(argv[1], "load")) {
+		int ret = loki_sec_load_stage2();
+		if (ret) {
+			printf("sec: load Stage-2 failed: %d\n", ret);
+			return CMD_RET_FAILURE;
+		}
+		printf("sec: Stage-2 loaded\n");
+		return CMD_RET_SUCCESS;
+	}
 
 	if (!strcmp(argv[1], "on"))
 		return sec_set_enabled(1);
@@ -310,7 +336,8 @@ static int do_sec(struct cmd_tbl *cmdtp, int flag, int argc,
 
 U_BOOT_CMD(sec, 4, 1, do_sec,
 	"Loki sec (EL3) SMC tracer control",
-	"status - show hook, tracing state, persistent config\n"
+	"status - show hook, stage2, tracing state, persistent config\n"
+	"sec load - stage and activate Stage-2 loki_sec from lk storage\n"
 	"sec on - enable tracing now and persist enabled=1\n"
 	"sec off - disable tracing now and persist enabled=0\n"
 	"sec toggle - flip the persistent config, apply immediately\n"

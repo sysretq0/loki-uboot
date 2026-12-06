@@ -15,12 +15,14 @@ ENTRY(_start)
 SECTIONS {
 	. = 0x48220800;
 	.text : {
-		*(.text.vector)
-		*(.text)
+		KEEP(*(.text.vector))
+		*(.text*)
 	}
 	.rodata : {
-		*(.rodata)
+		*(.rodata*)
 	}
+	_hook_end = .;
+	ASSERT((_hook_end - 0x48220800) <= 0x800, "loki-sec-hook exceeds 2 KiB budget")
 	/* No .data, no .bss. The hook is stateless except for the EL3
 	 * state struct, which lives at LOKI_EL3_BL31_STATE_ADDR (0x48230800),
 	 * zeroed by bl2_ext at install time. */
