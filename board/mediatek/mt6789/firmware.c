@@ -51,6 +51,16 @@
 
 #include "firmware.h"
 
+/*
+ * Temporary debug: skip the SCP load entirely. Set to 1 to
+ * defer SCP and let the boot proceed to SPM/DPM/modem, so a
+ * failure can be isolated to SCP or to the rest of the
+ * firmware. Set back to 0 once the SCP problem is
+ * understood. SCP is expected by the kernel; a boot without
+ * it is for debug only, not for normal use.
+ */
+#define LOKI_FW_DEBUG_SKIP_SCP	1
+
 #define MKIMG_MAGIC		0x58881688U
 #define MKIMG_EXT_MAGIC		0x58891689U
 #define MKIMG_HDR_SZ		512
@@ -364,6 +374,12 @@ int loki_fw_load_scp(const char *slot)
 	char part[16];
 	int rv55_size, dram_size;
 
+	/* Temporary debug skip. See LOKI_FW_DEBUG_SKIP_SCP. */
+	if (LOKI_FW_DEBUG_SKIP_SCP) {
+		log_info("LOKI FW: SCP load skipped (debug)\n");
+		return 0;
+	}
+
 	fw_part_name(part, sizeof(part), "scp", slot);
 
 	/*
@@ -471,6 +487,12 @@ static int loki_fw_start_scp(void)
 	u32 dram_base = scp_dram_base;
 	u32 dram_end;
 	int ret;
+
+	/* Temporary debug skip. See LOKI_FW_DEBUG_SKIP_SCP. */
+	if (LOKI_FW_DEBUG_SKIP_SCP) {
+		log_info("LOKI FW: SCP start skipped (debug)\n");
+		return 0;
+	}
 
 	/*
 	 * Sub 2 FIRST, on the pristine region. Trace SEQ 62.
