@@ -441,8 +441,9 @@ exists for them in this binary.
 
 ## U-Boot implementation (2026-12-06)
 
-Code: `board/mediatek/mt6789/firmware.c` + `firmware.h`,
-trampoline `board/mediatek/mt6789/fw_trampoline.S`.
+Code: `board/mediatek/mt6789/firmware.c` + `firmware.h`.
+Firmware start runs at EL2 via `loki_fw_bringup`, after the
+EL3 gate opens.
 DT fixups (`loki_fw_dt_setup()`) run in `ft_board_setup()`
 in `board/mediatek/mt6789/mt6789.c`.
 
@@ -453,45 +454,32 @@ kernel DT is prepared.
 
 ### Exception level split (2026-12-06)
 
-U-Boot runs at EL2, but the firmware SMCs only accept
-EL1h. The first implementation ran the SMCs from EL2,
-so ATF rejected them and the firmware never started.
-The kernel is booted at EL1, so it cannot load the
-firmware either. The work is split across the EL drop:
+U-Boot runs at EL2 in this fork (the stub hands off to EL2h).
+`CONFIG_ARMV8_SWITCH_TO_EL1` is **not** set in the current config,
+so the kernel is booted from EL2, not EL1. The earlier EL1h
+trampoline design was removed; `fw_trampoline.S` and
+`loki_fw_el1_entry` are no longer part of the boot path.
 
-- **EL2 phase** (`loki_fw_load_all`): partition reads
-  into DRAM or heap staging, DPM SRAM power-up and start,
-  modem MTCMOS. No SMCs. Runs in `do_bootm_linux`
-  (`arch/arm/lib/bootm.c`), via the weak hook
-  `loki_fw_boot_load`, before `boot_jump_linux()`,
-  for every real Linux boot, not FAKE_GO dry runs.
-  The slot comes from the `android_slot` env var, set
-  by `ab_select` in `menucmd`. A missing slot env var
-  skips the loads with a warning. SCP is staged here,
-  not loaded: both images go to heap staging buffers,
-  and the SCP DRAM, SRAM, and registers are not
-  touched. Stock LK issues sub 2 on the pristine
-  region, and ATF returns -1 if the region already
-  holds data (see SCP sub 2 ordering, below).
-- **EL1h phase** (`loki_fw_start`): the SMCs, in the
-  hardware-proven order, plus the SCP copies and
-  register writes, which run after sub 2. Runs from
-  the EL1 trampoline after the drop, before the kernel
-  entry.
-  `switch_to_el1` passes `loki_fw_el1_entry` (weak,
-  returns the kernel entry on other boards) as the
-  entry to `armv8_switch_to_el1`. If the loads ran,
-  it stashes the kernel entry in `loki_fw_kernel_ep`
-  and returns the trampoline, which calls
-  `loki_fw_start` and then jumps to the kernel with
-  x0 = FDT, x1-x3 = 0. If the start fails, the
-  trampoline hangs; there is no EL2 to return to.
-  `armv8_switch_to_el1()` is `__noreturn`, so the
-  firmware loading must be the last thing done
-  before jumping to the kernel, in the EL1 context.
+Firmware loading runs in `do_bootm_linux` via the weak hook
+`loki_fw_boot_load`, for every real Linux boot (Android and
+mainline), not FAKE_GO dry runs. The slot comes from the
+`android_slot` env var, set by `ab_select` in `menucmd`; a missing
+slot skips the loads with a warning. `loki_fw_boot_load` calls
+`loki_fw_bringup`, which:
 
-U-Boot drops to EL1 before booting the kernel
-(`CONFIG_ARMV8_SWITCH_TO_EL1`), like stock U-Boot.
+1. `loki_fw_load_all` — reads partitions into DRAM or heap
+   staging and does the register pokes that do not touch the SCP
+   (DPM SRAM power-up and start, modem MTCMOS). SCP images go to
+   heap staging here; sub 2 runs first on the pristine region,
+   as stock LK does, because ATF returns -1 if that region
+   already holds data (see SCP sub 2 ordering, below).
+2. `loki_sec_fw_gate(1)` — opens BL31's LK-stage firmware SMC gate
+   through the Loki EL3 hook. Without the hook the SMCs are
+   rejected and the boot fails loudly.
+3. `loki_fw_start` — issues the SMCs in the hardware-proven order,
+   plus the SCP copies and register writes after sub 2, then the
+   late EMIMPU calls. The gate is re-locked afterwards and
+   diagnostics are flushed to expdb.
 
 Runs on **both** boot paths: Android and mainline.
 Both go through `do_bootm_linux`. The firmware is
@@ -523,9 +511,9 @@ loader maps it with `mmu_map_region()` as Normal memory
 framebuffer). The kernel builds its own page tables;
 the mapping is only for the load. Windows mapped at
 EL2: SPM 0x77FF0000 (64 KiB), modem 0xDC000000
-(512 MiB). The SCP DRAM window (0xBF800000) is NOT
-mapped at EL2: it is written at EL1h with the MMU off,
-after sub 2, so no mapping is needed or wanted. The
+(512 MiB). The SCP DRAM window (0xBF800000) is mapped at
+EL2 only inside loki_fw_start_scp, after sub 2, and made
+faulting again when the copies are done. The
 DPM needs no DRAM mapping (heap staging, SRAM copies).
 The consys carveouts need no mapping (DT reservation
 only, the kernel maps them).
@@ -538,13 +526,12 @@ to it (reserve+sub 2 function `0x50F27984`: reserve,
 then SMC, result ignored). The first U-Boot
 implementation did the opposite: it loaded both images,
 copied to SRAM, wrote the info words and the
-`0x107A5080` registers, dropped to EL1h, and only then
-issued sub 2. ATF returned -1. The EL2 SMC experiment
-(issuing the SMCs from EL2) rebooted the phone
-immediately, with no error. The fix, in
-`firmware.c`, reproduces stock LK's order exactly:
-stage the images in heap buffers at EL2, issue sub 2
-first at EL1h on the pristine region, then reset-hold,
+`0x107A5080` registers, and only then issued sub 2. ATF
+returned -1. The early EL2 SMC experiment without the
+gate rebooted the phone. The fix, in `firmware.c`,
+reproduces stock LK's order exactly: stage the images in
+heap buffers at EL2, open the gate, issue sub 2 first on
+the pristine region, then reset-hold,
 clock-register reset, zero SRAM, copy staging to DRAM
 and SRAM, info words, sub 1, sub 3, register writes,
 sub 4, sub 5, cache clean, EMIMPU, sub 0, EMIMPU.

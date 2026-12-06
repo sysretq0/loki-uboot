@@ -411,13 +411,12 @@ int do_bootm_linux(int flag, struct bootm_info *bmi)
 
 	if (flag & (BOOTM_STATE_OS_GO | BOOTM_STATE_OS_FAKE_GO)) {
 		/*
-		 * Loki firmware loading, EL2 phase. Loads the stock
-		 * firmware images (SCP, SPM, DPM, modem) from their
-		 * partitions into DRAM, before the EL drop and before
-		 * the kernel starts. Runs for every real Linux boot,
-		 * Android and mainline, not for FAKE_GO dry runs.
-		 * The EL1h SMC phase runs later, from the trampoline.
-		 * Weak: boards without firmware loading do nothing.
+		 * Loki firmware loading at EL2. Loads and starts the
+		 * stock firmware images (SCP, SPM, DPM, modem) through
+		 * the Loki EL3 gate, before the kernel starts. Runs for
+		 * every real Linux boot, Android and mainline, not for
+		 * FAKE_GO dry runs. Weak: boards without firmware
+		 * loading do nothing.
 		 * A load failure aborts the boot here, before the
 		 * kernel starts without its firmware.
 		 */

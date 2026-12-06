@@ -227,7 +227,7 @@ static int configure_bootloader_version(struct bootflow *bflow)
  * board (proven by the PL/LK log: "kcmdline appended:
  * androidboot.boot_devices=bootdevice,soc/11270000.ufshci,11270000.ufshci").
  * first_stage_init needs it to resolve the UFS block device and create
- * /dev/block/by-name/* before mount_all; without it Android falls back to
+ * /dev/block/by-name/ entries before mount_all; without it Android falls back to
  * recovery. The vendor_boot DTB /chosen/bootargs does not carry it.
  */
 static int configure_boot_devices(struct bootflow *bflow)
@@ -752,13 +752,12 @@ static int boot_android_normal(struct bootflow *bflow)
 	}
 
 	/*
-	 * Loki firmware loading now runs in the bootm flow, not
-	 * here. do_bootm_linux calls loki_fw_boot_load (the EL2
-	 * load phase) before the EL drop, for both Android and
-	 * mainline boots, and the EL1 trampoline runs the SMC
-	 * phase after the drop. The SMCs only accept EL1h; they
-	 * cannot run here at EL2. The consys carveouts are DT
-	 * fixup and run later, in ft_board_setup.
+	 * Loki firmware loading runs in the bootm flow, not here.
+	 * do_bootm_linux calls loki_fw_boot_load at EL2 for both
+	 * Android and mainline boots; it loads and starts the
+	 * firmware through the Loki EL3 gate before the kernel.
+	 * The consys carveouts are DT fixup and run later, in
+	 * ft_board_setup.
 	 */
 
 	loki_expdb_printf("ANDROID: starting bootm slot=%s ver=%u\n",

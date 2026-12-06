@@ -18,21 +18,23 @@ payload, and `detect_key` to read the keys. Those addresses
 live only in the board files, `loki/boards/aarch64/<board>/`,
 never in generic code.
 
-## v1
-
-Menu and chainload only. No firmware in v1.
+## Current state
 
 The menu is U-Boot itself. There is no separate Loki TUI.
 When Loki intercepts, it enters U-Boot, and U-Boot shows
 its own boot menu, `bootmenu -1`, with Boot Android,
 Boot Mainline, Boot UEFI, Loki Firmware, USB Fastboot,
-USB Serial Console, Reboot, Power Off.
+USB Serial Console, Switch Slot, Reboot, and Power Off.
 See `include/configs/mt6789.h`.
 
-- No `loki_sec` (EL3).
-- No `loki_hyp` (EL2).
-- No `loki_init` (EL1).
-- No SCP, SPM, modem, or consys loading.
+- `loki_sec` (EL3 SMC tracer) is implemented: the packer installs
+  the hook into `bl2_ext`; U-Boot enables it from `para` and
+  reads the ring. See `docs/loki-sec-design.md`.
+- Stock firmware loading (SCP, SPM, DPM, modem) and consys/wifi
+  DT carveouts are implemented in `board/mediatek/mt6789/firmware.c`.
+  See `docs/firmware-loading.md`.
+- `loki_hyp` (EL2) and `loki_init` (EL1) are not implemented yet.
+  Their entries in the Loki Firmware submenu are RAM flags only.
 
 ## Entry hook — test without losing boot
 
@@ -53,10 +55,10 @@ Loki decides, and only Loki.
    Vol Down, Vol Down + Vol Up, Vol Down + Power, or any other
    combination of Vol Up, Vol Down, and Power. Every key in the
    mask must be held.
-2. Keys are read with LK `detect_key`. It turns the keypad on,
-   debounces, and reads the PMIC keys too. A raw matrix read
-   does not turn the controller on, so it can miss a held key.
-   See `loki/keypad.c`.
+2. Keys are read with LK `detect_key`, one call per key. It does
+   not init or debounce the keypad: stock LK has no keypad init.
+   Vol Down reads KPD_MEM1 bit 0 directly; Vol Up and Power go
+   through LK's pwrap/PMIC path. See `loki/keypad.c`.
 3. The decision is logged on UART0. No key: "loki: stealth".
    Key held: "loki: key held, intercept".
 4. No key: return 0. Stock LK continues, Android boots.

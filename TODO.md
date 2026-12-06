@@ -66,40 +66,31 @@ DPM, modem, consys carveouts, wiring, docs. Image SHA
 changes — do not trust a SHA from this TODO, read it
 from the build).
 
-EL fix 2026-12-06: the first implementation ran the SMCs
-from EL2, but the firmware SMCs only accept EL1h, so ATF
-rejected them and the firmware never started. Fixed in 3
-commits on top of the implementation. U-Boot now drops to
-EL1 before booting the kernel (CONFIG_ARMV8_SWITCH_TO_EL1).
-The loads are split: EL2 phase (loki_fw_load_all, partition
-reads, heap staging for SCP, DPM SRAM power-up and start,
-modem MTCMOS) runs in do_bootm_linux before the EL drop,
-for both Android and mainline boots; EL1h phase
-(loki_fw_start, the SMCs plus the SCP copies and register
-writes) runs from the EL1 trampoline
-(board/mediatek/mt6789/fw_trampoline.S) after the drop,
-before the kernel entry. The kernel is booted at EL1, so it
-cannot load the firmware either. The old
-boot_android_normal call is removed. Image SHA
-e3a28846d54b3957fd6c3502b22a8b31b2b4020285a999975f076a44f9f07941.
+EL fix 2026-12-06 (historical): the first implementation
+issued firmware SMCs at EL2 without opening BL31's LK-stage
+gate, so ATF rejected them. An EL1 trampoline was built and
+later removed. Current code opens the gate through the Loki
+EL3 hook (`loki_sec_fw_gate(1)`) and runs loki_fw_start at EL2;
+`CONFIG_ARMV8_SWITCH_TO_EL1` is not set, so the kernel boots at
+EL2 too. Loads (loki_fw_load_all: partition reads, heap staging
+for SCP, DPM SRAM power-up and start, modem MTCMOS) and start
+(loki_fw_start: SMCs plus SCP copies and register writes) both
+run in do_bootm_linux via loki_fw_boot_load, for Android and
+mainline. The old boot_android_normal call is removed.
 
-SCP sub 2 fix 2026-12-06: that EL-fix image still failed
-on hardware with SCP sub 2 SMC returning -1. The EL2
-experiment (issuing the SMCs from EL2, no EL drop)
-rebooted the phone immediately, with no error. Reverse
-engineering the stock LK sequence (disassembly + the
-stock LK boot log + the tracer, all three agreeing)
-showed the cause: stock LK issues sub 2 immediately
-after reserving the SCP DRAM region, before a single
-byte is written to it. U-Boot wrote the images, the
-SRAM copy, the info words, and the register pokes
-first, then issued sub 2. ATF returns -1 on a region
-that already holds data. Fixed by restructuring the
-split: EL2 only stages the SCP images in heap buffers;
-EL1h issues sub 2 first on the pristine region, then
-reset-hold, clock-register reset, zero SRAM, copy
-staging to DRAM and SRAM, info words, sub 1, sub 3,
-register writes, sub 4, sub 5, cache clean, EMIMPU,
+SCP sub 2 fix 2026-12-06 (historical): that EL-fix image still
+failed on hardware with SCP sub 2 SMC returning -1. The EL2
+SMC experiment without the gate rebooted the phone. Reverse
+engineering stock LK (disassembly + boot log + tracer)
+showed sub 2 must run immediately after reserving the SCP
+DRAM region, before any byte is written. U-Boot wrote the
+images, SRAM copy, info words, and registers first, then
+issued sub 2; ATF returns -1 on a region that already holds
+data. Current code stages the SCP images in heap buffers,
+opens the gate, then issues sub 2 first on the pristine
+region, followed by reset-hold, clock-register reset, zero
+SRAM, copy staging to DRAM and SRAM, info words, sub 1,
+sub 3, register writes, sub 4, sub 5, cache clean, EMIMPU,
 sub 0, EMIMPU. The missing clock-register reset and
 reset-hold writes were added at the same time. The
 modem image placement was also proven wrong by the

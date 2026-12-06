@@ -7,24 +7,22 @@
  * loads when it boots a kernel, Android or mainline, before the
  * kernel starts.
  *
- * The loads are split in two phases because of the exception
- * level. U-Boot runs at EL2, but the firmware SMCs only accept
- * EL1h. The EL2 phase (loki_fw_load_all) reads the images from
- * their partitions into DRAM or heap staging, and does the
- * register pokes that do not touch the SCP. The EL1h phase
- * (loki_fw_start) issues the SMCs, from the EL1 trampoline,
- * after the EL drop and before the kernel entry. The kernel is
- * booted at EL1 (see CONFIG_ARMV8_SWITCH_TO_EL1), so it cannot
- * load the firmware either; U-Boot must do it, after the drop.
+ * The load is split into staging and start. U-Boot runs at EL2
+ * (CONFIG_ARMV8_SWITCH_TO_EL1 is not set, so the kernel boots at
+ * EL2 too). `loki_fw_load_all` reads images into DRAM or heap
+ * staging and does register pokes that do not touch the SCP.
+ * `loki_fw_bringup` opens BL31's LK-stage SMC gate via the Loki
+ * EL3 hook, then `loki_fw_start` issues the SMCs and finishes
+ * the SCP sequence. The kernel cannot load this firmware itself;
+ * U-Boot must do it before the kernel starts.
  *
  * SCP is split further. Stock LK issues sub 2 on the pristine
  * SCP DRAM region, before any byte is written to it, and ATF
- * returns -1 if the region already holds data. So the EL2
- * phase only stages the SCP images in heap buffers. The EL1h
- * phase issues sub 2 first, then copies staging to DRAM and
- * SRAM and runs the rest of the SCP sequence. SPM and the
- * modem are loaded directly to their DRAM regions at EL2, as
- * stock LK does (stock copies them there before their SMCs).
+ * returns -1 if the region already holds data. So load_all only
+ * stages the SCP images in heap buffers; start_scp issues sub 2
+ * first, then copies staging to DRAM and SRAM and runs the rest
+ * of the sequence. SPM and modem are loaded directly to their
+ * DRAM regions, as stock LK does.
  *
  * This header is the U-Boot side of that work. The shared loader
  * helper mirrors stock LK's 0x50F5BAAC(partition, image, dest,
@@ -65,7 +63,7 @@ int loki_fw_load(const char *part_name, const char *image_name,
  * SCP DRAM, SRAM, or SCP registers: stock LK issues sub 2 on
  * the pristine region, and ATF returns -1 if the region already
  * holds data. The copies and the rest of the SCP sequence run
- * in the EL1h phase, after sub 2. Returns 0 or a negative
+ * in loki_fw_start_scp, after sub 2. Returns 0 or a negative
  * errno. Fails loudly.
  */
 int loki_fw_load_scp(const char *slot);
@@ -76,7 +74,7 @@ int loki_fw_load_scp(const char *slot);
  * Loads spmfw from the slotted `spmfw` partition (slot is "a" or
  * "b") into the 64 KiB reserved region at 0x77FF0000, checks the
  * SPM2/SPM3 magic, cache-cleans, and extracts the version string.
- * No SMC; it runs in the EL1h phase. Returns 0 or a negative
+ * No SMC; the SMC runs in loki_fw_start_spm. Returns 0 or a negative
  * errno. Fails loudly, except the version string, which is
  * informational.
  */
@@ -108,7 +106,7 @@ int loki_fw_load_dpm(const char *slot);
  * Loads md1rom, md1dsp, md1drdi from the slotted `md1img`
  * partition (slot is "a" or "b") into the modem region
  * (md_mem_usage, 0xDC000000), and does the MTCMOS power-on.
- * No SMCs; they run in the EL1h phase. Returns 0 or a negative
+ * No SMCs; they run in loki_fw_start_modem. Returns 0 or a negative
  * errno. Fails loudly.
  *
  * Image placement is proven by the stock LK boot log and the
@@ -129,45 +127,24 @@ int loki_fw_load_modem(const char *slot);
  * letter ("a" or "b"). Returns 0 or a negative errno. Fails
  * loudly on the first error: the kernel expects this firmware
  * running, so the boot must not continue without it. Called
- * from the bootm flow, before the EL drop, for both Android
+ * from the bootm flow via loki_fw_boot_load, for both Android
  * and mainline boots.
  */
 int loki_fw_load_all(const char *slot);
 
 /*
- * loki_fw_start - EL1h phase: start all the firmware.
+ * loki_fw_start - start all the firmware at EL2.
  *
- * Runs at EL1h, after the EL drop, with the MMU off, from the
- * EL1 trampoline. The SMCs only accept EL1h; ATF rejects them
- * from EL2. Order is the hardware-proven order: SCP, SPM,
- * modem, late EMIMPU. The loads must have finished first, in
- * loki_fw_load_all. SCP does more than SMCs here: sub 2 runs
- * first on the pristine region, then the staged images are
- * copied to DRAM and SRAM and the rest of the SCP sequence
- * runs. Returns 0 or a negative errno. Fails loudly. The
- * trampoline cannot return to EL2, so the boot must not
- * continue on failure.
+ * Called from loki_fw_bringup after loki_sec_fw_gate(1) opens
+ * BL31's LK-stage SMC gate. Order is the hardware-proven order:
+ * SCP, SPM, modem, late EMIMPU. The loads must have finished
+ * first, in loki_fw_load_all. SCP does more than SMCs here: sub 2
+ * runs first on the pristine region, then the staged images are
+ * copied to DRAM and SRAM and the rest of the SCP sequence runs.
+ * Returns 0 or a negative errno. Fails loudly; the boot must not
+ * continue without its firmware.
  */
 int loki_fw_start(void);
-
-/*
- * loki_fw_kernel_ep - real kernel entry, for the EL1 trampoline.
- *
- * Set by loki_fw_el1_entry before the EL drop. The trampoline
- * jumps to it after the EL1h SMC phase, with x0 = FDT.
- */
-extern u64 loki_fw_kernel_ep;
-
-/*
- * loki_fw_el1_trampoline - EL1h firmware start, then boot the
- * kernel. Assembly, in fw_trampoline.S.
- *
- * Entered at EL1h from armv8_switch_to_el1, with x0 = FDT.
- * Calls loki_fw_start, then jumps to loki_fw_kernel_ep with
- * x0 = FDT, x1-x3 = 0. If loki_fw_start fails, hangs; there is
- * no EL2 to return to.
- */
-void loki_fw_el1_trampoline(void);
 
 /*
  * loki_fw_boot_load - bootm hook, EL2 load phase.
@@ -176,8 +153,8 @@ void loki_fw_el1_trampoline(void);
  * real Linux boot (Android and mainline), not for FAKE_GO dry
  * runs. Reads the slot from the android_slot env var and runs
  * loki_fw_load_all. Returns 0 or a negative errno. A missing
- * slot env var skips the loads with a warning. Sets the loaded
- * flag on success, so the trampoline knows to run the SMCs.
+ * slot env var skips the loads with a warning. Starts the
+ * firmware directly via loki_fw_bringup.
  */
 int loki_fw_boot_load(void);
 
@@ -187,17 +164,6 @@ int loki_fw_boot_load(void);
  * Loki EL3 hook, then re-locking it and flushing diagnostics to expdb.
  */
 int loki_fw_bringup(const char *slot);
-
-/*
- * loki_fw_el1_entry - bootm hook, EL1 entry selection.
- *
- * Called from switch_to_el1, at EL2, before the EL drop.
- * Returns the entry point for armv8_switch_to_el1: the
- * trampoline if the loads ran, the kernel entry directly if
- * they did not. Stashes the kernel entry in loki_fw_kernel_ep
- * when returning the trampoline.
- */
-void *loki_fw_el1_entry(void *fdt, void *kernel_ep);
 
 /*
  * loki_fw_dt_setup - firmware DT fixups, called from

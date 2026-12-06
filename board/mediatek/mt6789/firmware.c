@@ -357,10 +357,10 @@ static void fw_part_name(char *buf, size_t size, const char *base,
  * sub 1, sub 3, register writes, sub 4, sub 5, cache clean,
  * EMIMPU, sub 0, EMIMPU.
  *
- * The split follows that order. The EL2 phase only reads the
+ * The split follows that order. The load phase only reads the
  * partitions into heap staging buffers and flushes them. It
  * touches nothing in the SCP DRAM, SRAM, or SCP registers.
- * The EL1h phase issues sub 2 first, on the pristine region,
+ * The start phase issues sub 2 first, on the pristine region,
  * then does the copies and the rest of the sequence. Issuing
  * sub 2 after writing the region returns -1 from ATF; that is
  * what the old code did, and why SCP failed.
@@ -381,17 +381,16 @@ static void fw_part_name(char *buf, size_t size, const char *base,
 #define SCP_MAX_IMAGE		0x200000UL	/* 2 MiB max per image, LK */
 
 /*
- * SCP staging, stashed by the EL2 load phase for the EL1h start
- * phase. The EL2 phase loads both images into heap staging
- * buffers and flushes them to DRAM. The EL1h phase copies
- * staging to the SCP DRAM and SRAM, after sub 2. The staging
- * pointers are heap addresses in U-Boot's identity-mapped DRAM
- * (0x51000000..0x6F000000, see mt6789_mem_map), so they are
- * usable as physical addresses at EL1h with the MMU off. They
- * are not freed; the kernel takes the memory when it boots.
+ * SCP staging, filled by loki_fw_load_scp for loki_fw_start_scp.
+ * The load phase puts both images into heap staging buffers and
+ * flushes them to DRAM; the start phase copies staging to the
+ * SCP DRAM and SRAM, after sub 2. The staging pointers are heap
+ * addresses in U-Boot's identity-mapped DRAM
+ * (0x51000000..0x6F000000, see mt6789_mem_map). They are not
+ * freed; the kernel takes the memory when it boots.
  *
- * Sub 1 takes (dram_base, dram_size). The start phase runs
- * after the EL drop, so it cannot recompute them.
+ * Sub 1 takes (dram_base, dram_size), stashed here because the
+ * start phase runs later and cannot recompute them.
  */
 static u8 *scp_rv55_stage;
 static u32 scp_rv55_size;
@@ -435,9 +434,9 @@ int loki_fw_load_scp(const char *slot)
 		return dram_size;
 
 	/*
-	 * Flush the staging buffers to DRAM. The EL1h phase
-	 * runs with the MMU off and reads the staging buffers
-	 * by physical address; the data must be in DRAM, not
+	 * Flush the staging buffers to DRAM. The start phase
+	 * reads the staging buffers by physical address; the
+	 * data must be in DRAM, not
 	 * only in the data cache, by then.
 	 */
 	flush_dcache_range((ulong)scp_rv55_stage,
@@ -445,7 +444,7 @@ int loki_fw_load_scp(const char *slot)
 	flush_dcache_range((ulong)scp_dram_stage,
 			   (ulong)scp_dram_stage + dram_size);
 
-	/* Stash the sizes and the dram base for the EL1h phase. */
+	/* Stash the sizes and the dram base for the start phase. */
 	scp_rv55_size = rv55_size;
 	scp_dram_size = dram_size;
 	scp_dram_base = SCP_DRAM_BASE + SCP_DRAM_DRAM_OFF;
@@ -485,11 +484,11 @@ static void scp_clk_reset(void)
 }
 
 /*
- * loki_fw_start_scp - EL1h phase: the full SCP sequence.
+ * loki_fw_start_scp - start phase: the full SCP sequence.
  *
- * Runs at EL1h, after the EL drop, with the MMU off, from the
- * EL1 trampoline. The EL2 phase only staged the images; this
- * function does everything else, in stock LK's exact order
+ * Runs at EL2 after the EL3 gate opens. The load phase only
+ * staged the images; this function does everything else, in
+ * stock LK's exact order
  * (loader 0x50F26FC4, wrapper 0x50F5DE58, reserve+sub 2
  * 0x50F27984, proven by disassembly + log + tracer):
  *
@@ -765,17 +764,17 @@ int loki_fw_load_spm(const char *slot)
 
 	mmu_change_region_attr(SPM_DRAM_BASE, SPM_DRAM_SIZE, PTE_TYPE_FAULT);
 
-	/* EL2 phase ends here. The SMC only accepts EL1h, so it
-	 * runs in loki_fw_start_spm, after the EL drop. */
+	/* Loading ends here. The SMC runs in loki_fw_start_spm,
+	 * after the EL3 gate opens. */
 	log_info("LOKI FW: SPM loaded (%d bytes)\n", size);
 	return 0;
 }
 
 /*
- * loki_fw_start_spm - EL1h phase: the SPM SMC.
+ * loki_fw_start_spm - start phase: the SPM SMC.
  *
- * Runs at EL1h, after the EL drop, with the MMU off. Only the
- * SMC here. LK 0x50F2AFa4 onwards:
+ * Runs at EL2 after the EL3 gate opens. Only the SMC here.
+ * LK 0x50F2AFa4 onwards:
  * SMC 0x82000410(0xDA065731, 1, base, 0x10000). Trace SEQ 72.
  * What ATF does with it is unproven; the SMC itself is
  * hardware-proven.
@@ -1011,11 +1010,10 @@ int loki_fw_load_modem(const char *slot)
 	 * U-Boot's mem_map. Map it now, as Normal memory, so the
 	 * images can be written.
 	 *
-	 * EL2 phase: loads and MTCMOS power-on. No SMCs here. The
-	 * CCCI SMCs only accept EL1h, so they run in
-	 * loki_fw_start_modem, after the EL drop. The SMC order is
-	 * preserved there (sub 1, sub 2, sub 3, sub 0xC, EMIMPU,
-	 * sub 8, sub 6).
+	 * Load phase: loads and MTCMOS power-on. No SMCs here;
+	 * the CCCI SMCs run in loki_fw_start_modem after the EL3
+	 * gate opens. The SMC order is preserved there (sub 1,
+	 * sub 2, sub 3, sub 0xC, EMIMPU, sub 8, sub 6).
 	 */
 	mmu_map_region(MD_MEM_BASE, MD_MEM_SIZE, false);
 
@@ -1062,12 +1060,11 @@ int loki_fw_load_modem(const char *slot)
 }
 
 /*
- * loki_fw_start_modem - EL1h phase: the modem CCCI SMC sequence.
+ * loki_fw_start_modem - start phase: the modem CCCI SMC sequence.
  *
- * Runs at EL1h, after the EL drop, with the MMU off. Only SMCs
- * here, no partition reads, no MMU mappings. The SMCs only
- * accept EL1h; ATF rejects them from EL2. Order is the
- * hardware-proven order from the trace (SEQ 73-111): sub 1, sub 2,
+ * Runs at EL2 after the EL3 gate opens. Only SMCs here, no
+ * partition reads, no MMU mappings. Order is the hardware-proven
+ * order from the trace (SEQ 73-111): sub 1, sub 2,
  * sub 3 (region table), sub 0xC, EMIMPU setup, sub 8, sub 6
  * (release).
  */
@@ -1161,8 +1158,7 @@ static const struct {
  * Reads the images from their partitions into DRAM or heap
  * staging, and does the register pokes that do not touch the
  * SCP (DPM SRAM power-up and start, modem MTCMOS). No SMCs
- * here. The SMCs only accept EL1h, so they run in loki_fw_start,
- * after the EL drop.
+ * here; the SMCs run in loki_fw_start after the EL3 gate opens.
  *
  * SCP is staged, not loaded, here: the images go to heap
  * staging buffers, and the SCP DRAM, SRAM, and registers are
@@ -1208,25 +1204,18 @@ int loki_fw_load_all(const char *slot)
 }
 
 /*
- * loki_fw_start - EL1h phase: start all the firmware.
+ * loki_fw_start - start all the firmware at EL2.
  *
- * Runs at EL1h, after the EL drop, with the MMU off, from the
- * EL1 trampoline. The SMCs only accept EL1h; ATF rejects them
- * from EL2. Order is the hardware-proven order from the trace:
- * SCP (SEQ 62-71), SPM (SEQ 72), modem (SEQ 73-111), late EMIMPU
- * (SEQ 132-137). The loads must have finished first, in
- * loki_fw_load_all, before the kernel boots.
+ * Called from loki_fw_bringup after loki_sec_fw_gate(1) opens
+ * BL31's LK-stage SMC gate. Issues the SMCs in the hardware-proven
+ * order: SCP (SEQ 62-71), SPM (SEQ 72), modem (SEQ 73-111), late
+ * EMIMPU (SEQ 132-137). SCP sub 2 runs first on the pristine
+ * region, then the staged images are copied to DRAM and SRAM and
+ * the rest of the SCP sequence runs. SPM and modem images are
+ * already in DRAM.
  *
- * SCP does more than SMCs here: sub 2 runs first on the
- * pristine region, then the staged images are copied to DRAM
- * and SRAM, then the rest of the sequence (sub 1, 3, 4, 5,
- * sub 0). See loki_fw_start_scp. SPM and the modem only issue
- * SMCs here; their images are already in DRAM.
- *
- * Returns 0 or a negative errno. Fails loudly on the first
- * error. The trampoline cannot return to EL2, so on failure it
- * hangs after logging; the boot must not continue to a kernel
- * without its firmware.
+ * Returns 0 or a negative errno. Fails loudly; the boot must not
+ * continue to a kernel without its firmware.
  */
 int loki_fw_start(void)
 {
@@ -1258,19 +1247,9 @@ int loki_fw_start(void)
 	return 0;
 }
 
-/*
- * Boot-hook state for the EL1 trampoline.
- *
- * loki_fw_loaded is set by loki_fw_load_all on success. The
- * trampoline only runs the EL1h SMC phase if the loads ran;
- * otherwise it jumps straight to the kernel. loki_fw_kernel_ep
- * holds the real kernel entry, stashed by loki_fw_el1_entry
- * before the EL drop, for the trampoline to jump to after the
- * SMCs. Both live in U-Boot's image and are readable at EL1h
- * with the MMU off (physical addresses).
- */
+/* Set by loki_fw_bringup on success, so repeated boots in one
+ * U-Boot session do not restart the firmware. */
 static bool loki_fw_started_ok;
-u64 loki_fw_kernel_ep;
 
 static void fw_free_scp_staging(void)
 {
@@ -1375,12 +1354,6 @@ int loki_fw_boot_load(void)
 	}
 
 	return loki_fw_bringup(slot);
-}
-
-void *loki_fw_el1_entry(void *fdt, void *kernel_ep)
-{
-	(void)fdt;
-	return kernel_ep;
 }
 
 /*

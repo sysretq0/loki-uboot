@@ -31,7 +31,9 @@ config LOKI_HOOK
 	  Default: HOOK_TARGET_INIT_CALL, in bootstrap2(),
 	  after platform_init(), before apps_init().
 	  U-Boot runs after LK. LK has already init display,
-	  backlight, PMIC, UFS, and keypad; U-Boot relies on that.
+	  backlight, PMIC, and UFS; U-Boot relies on that. There
+	  is no keypad init in stock LK: keys are read later via
+	  LK detect_key (see loki/keypad.c).
 	  HOOK_BL2_EXT_STAGING, earlier, in bl2_ext, before stock
 	  LK is loaded, is not the default. Do not use it: it runs
 	  with almost nothing up, and a wrong hook there breaks the

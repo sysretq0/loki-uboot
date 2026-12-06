@@ -119,12 +119,13 @@ was mapped, or before tracing was enabled, were lost.
 
 ### Install path (the constraint)
 
-U-Boot is non-secure. In this fork it runs at EL2 and drops
-to EL1 immediately before the kernel
-(`CONFIG_ARMV8_SWITCH_TO_EL1`); see `docs/firmware-loading.md`.
-BL31 runs at EL3. BL31's code is in secure RX memory. U-Boot
-cannot patch it at runtime. A non-secure write to the BL31
-region is blocked by the memory protection.
+U-Boot is non-secure and runs at EL2 in this fork (the stub's
+`arch_mmu_off_jump` hands off to EL2h).
+`CONFIG_ARMV8_SWITCH_TO_EL1` is not set in the current config,
+so the kernel is booted from EL2, not EL1. BL31 runs at EL3.
+BL31's code is in secure RX memory. U-Boot cannot patch it at
+runtime. A non-secure write to the BL31 region is blocked by
+the memory protection.
 
 Therefore the hook install is a **pack-time** step, not
 a U-Boot runtime step. The packer patches bl2_ext (as
