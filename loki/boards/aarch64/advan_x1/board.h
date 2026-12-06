@@ -89,6 +89,10 @@
 #define LOKI_LK_BIO_READ		0xFFFF000050F55E08ULL
 #define LOKI_LK_BIO_CLOSE		0xFFFF000050F55D0CUL
 
+/* Stock LK printf and logstore flush (identical across Advan X1 v4/v5). */
+#define LOKI_LK_PRINTF			0xFFFF000050F58354ULL
+#define LOKI_LK_LOGSTORE_FLUSH		0xFFFF000050F5C324ULL
+
 /* LK detect_key, int detect_key(u16 keycode), non-zero is pressed.
  * Keycodes: Vol Down 1, Vol Up 6, Power 2.
  * Verified in stock lk.img: real function at 0x50F5B940, prologue

@@ -182,6 +182,13 @@ void loki_fw_el1_trampoline(void);
 int loki_fw_boot_load(void);
 
 /*
+ * loki_fw_bringup - load and start all stock firmware for `slot` ("a" or "b")
+ * directly from U-Boot (EL2), unlocking BL31's LK-stage SMC gate via the
+ * Loki EL3 hook, then re-locking it and flushing diagnostics to expdb.
+ */
+int loki_fw_bringup(const char *slot);
+
+/*
  * loki_fw_el1_entry - bootm hook, EL1 entry selection.
  *
  * Called from switch_to_el1, at EL2, before the EL drop.

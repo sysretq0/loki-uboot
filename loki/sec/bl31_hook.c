@@ -117,8 +117,19 @@ static int loki_el3_ring_ensure_mapped(struct loki_el3_state *st, u64 ring_pa)
 		int mrc = el3_mmap_add(ring_pa, (u64)LOKI_EL3_RING_SIZE,
 				       LOKI_EL3_RING_MT_ATTR);
 		st->map_err = (u32)mrc;
-		if (mrc != 0 && mrc != -1)
+		if (mrc == -1) {
+#ifdef LOKI_EL3_ATF_LOG_MAGIC
+			volatile u32 *atf_hdr = (volatile u32 *)LOKI_EL3_ATF_LOG_BASE;
+			if (atf_hdr[0] != LOKI_EL3_ATF_LOG_MAGIC ||
+			    atf_hdr[2] < LOKI_EL3_ATF_LOG_MIN_SIZE)
+				return mrc;
+			st->map_err = 0U;
+#else
 			return mrc;
+#endif
+		} else if (mrc != 0) {
+			return mrc;
+		}
 		st->ring_mapped = 1U;
 	}
 	volatile struct loki_smc_ring_hdr *ehdr =
@@ -216,6 +227,13 @@ void loki_el3_ctrl_dispatch(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags
 
 	if (c == LOKI_EL3_CMD_FREEZE_EARLY) {
 		st->early_frozen = 1U;
+		__asm__ volatile("dmb sy" ::: "memory");
+		goto out_rc;
+	}
+
+	if (c == LOKI_EL3_CMD_FW_GATE) {
+		*(volatile u32 *)(u64)LOKI_EL3_BL31_LK_PHASE_FLAG =
+			(a1 != 0ULL) ? 1U : 0U;
 		__asm__ volatile("dmb sy" ::: "memory");
 		goto out_rc;
 	}

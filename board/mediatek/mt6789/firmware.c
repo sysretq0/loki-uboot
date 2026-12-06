@@ -49,7 +49,46 @@
 #include <asm/ptrace.h>
 #include <asm/system.h>
 
+#include <stdarg.h>
+#include <vsprintf.h>
+#include "expdb.h"
 #include "firmware.h"
+#if IS_ENABLED(CONFIG_LOKI_SEC)
+#include "sec.h"
+#endif
+
+static char fw_diag_buf[2048];
+static size_t fw_diag_len;
+
+static void fw_diag_append(const char *fmt, ...)
+	__attribute__((format(printf, 1, 2)));
+
+static void fw_diag_append(const char *fmt, ...)
+{
+	va_list ap;
+	int n;
+
+	if (fw_diag_len + 2 >= sizeof(fw_diag_buf))
+		return;
+	va_start(ap, fmt);
+	n = vsnprintf(fw_diag_buf + fw_diag_len,
+		      sizeof(fw_diag_buf) - fw_diag_len, fmt, ap);
+	va_end(ap);
+	if (n > 0) {
+		size_t avail = sizeof(fw_diag_buf) - 1 - fw_diag_len;
+		fw_diag_len += ((size_t)n > avail) ? avail : (size_t)n;
+	}
+}
+
+#define fw_log_err(fmt, ...) do { \
+	log_err(fmt, ##__VA_ARGS__); \
+	fw_diag_append(fmt, ##__VA_ARGS__); \
+} while (0)
+
+#define fw_log_info(fmt, ...) do { \
+	log_info(fmt, ##__VA_ARGS__); \
+	fw_diag_append(fmt, ##__VA_ARGS__); \
+} while (0)
 
 #define MKIMG_MAGIC		0x58881688U
 #define MKIMG_EXT_MAGIC		0x58891689U
@@ -286,8 +325,8 @@ static int fw_smc_check(u32 fid, u64 a0, u64 a1, u64 a2, u64 a3,
 	int ret = fw_smc(fid, a0, a1, a2, a3, NULL, NULL);
 
 	if (ret) {
-		log_err("LOKI FW: %s SMC 0x%08x returned %d\n",
-			what, fid, ret);
+		fw_log_err("LOKI FW: %s SMC 0x%08x returned %d\n",
+			   what, fid, ret);
 		return -EIO;
 	}
 	return 0;
@@ -470,18 +509,20 @@ static int loki_fw_start_scp(void)
 {
 	u32 dram_base = scp_dram_base;
 	u32 dram_end;
+	u32 off;
 	int ret;
 
 	/*
-	 * Sub 2 FIRST, on the pristine region. Trace SEQ 62.
-	 * Nothing has been written to the SCP DRAM, SRAM, or SCP
-	 * registers yet. ATF returns -1 if the region already
-	 * holds data; that is the bug this reorder fixes.
+	 * Sub 2 FIRST, on the pristine region before mapping or writing
+	 * 0xBF800000. ATF returns -1 if the region already holds data.
 	 */
 	ret = fw_smc_check(SCP_SMC_FID, 2, SCP_DRAM_BASE, SCP_DRAM_SIZE,
 			   0, "SCP sub 2");
 	if (ret)
 		return ret;
+
+	/* Map SCP DRAM now that sub 2 reserved the pristine region. */
+	mmu_map_region(SCP_DRAM_BASE, SCP_DRAM_SIZE, false);
 
 	/*
 	 * Reset-hold: [scp_cfgreg_core0+4] = 1,
@@ -493,38 +534,33 @@ static int loki_fw_start_scp(void)
 	/* Clock-register reset. LK 0x50F27090 onwards. */
 	scp_clk_reset();
 
-	/* Zero the SRAM, as LK does (0x50F58ECC). */
-	memset((void *)SCP_SRAM_BASE, 0, SCP_SRAM_SIZE);
+	/* Zero SCP SRAM using 32-bit device writes (MT_DEVICE_NGNRNE). */
+	for (off = 0; off < SCP_SRAM_SIZE; off += 4)
+		writel(0, SCP_SRAM_BASE + off);
 
 	/*
 	 * Copy the staged images to DRAM. RV55_A at the base,
-	 * dram image at base + 2 MiB. LK loads them to staging
-	 * VAs 0x20B0000/0x22B0000 (2 MiB stride) and copies from
-	 * there; the heap staging buffers play that role here.
+	 * dram image at base + 2 MiB.
 	 */
 	memcpy((void *)SCP_DRAM_BASE, scp_rv55_stage, scp_rv55_size);
 	memcpy((void *)(ulong)dram_base, scp_dram_stage, scp_dram_size);
 
-	/*
-	 * LK duplicates the dram image at dram_base +
-	 * round_up(dram_size, 1024) (LK 0x50F27770, a memcpy with
-	 * dst = dram_end, src = dram_base). Purpose unproven;
-	 * possibly the second hart (LK DTB says twohart = 1).
-	 * Reproduce it exactly.
-	 */
 	dram_end = dram_base + ALIGN(scp_dram_size, 1024);
 	memcpy((void *)(ulong)dram_end, (void *)(ulong)dram_base,
 	       scp_dram_size);
 
-	/*
-	 * Cache-clean the DRAM copies, so ATF and the SCP see
-	 * them in DRAM. The EL2 phase flushed the staging
-	 * buffers; this flushes the copies made here.
-	 */
 	flush_dcache_range(SCP_DRAM_BASE, dram_end + scp_dram_size);
 
-	/* Copy the first 8 KiB of RV55_A to SCP SRAM. LK 0x50F27784. */
-	memcpy((void *)SCP_SRAM_BASE, scp_rv55_stage, SCP_SRAM_COPY_SIZE);
+	/* Copy the first 8 KiB of RV55_A to SCP SRAM via 32-bit device writes. */
+	for (off = 0; off < SCP_SRAM_COPY_SIZE; off += 4) {
+		u32 w = 0;
+
+		if (off + 4 <= scp_rv55_size)
+			memcpy(&w, scp_rv55_stage + off, 4);
+		else if (off < scp_rv55_size)
+			memcpy(&w, scp_rv55_stage + off, scp_rv55_size - off);
+		writel(w, SCP_SRAM_BASE + off);
+	}
 
 	/*
 	 * Info words, offsets from the SRAM base. LK 0x50F2779c
@@ -1208,75 +1244,127 @@ int loki_fw_start(void)
  * SMCs. Both live in U-Boot's image and are readable at EL1h
  * with the MMU off (physical addresses).
  */
-static bool loki_fw_loaded;
+static bool loki_fw_started_ok;
 u64 loki_fw_kernel_ep;
+
+static void fw_free_scp_staging(void)
+{
+	free(scp_rv55_stage);
+	scp_rv55_stage = NULL;
+	free(scp_dram_stage);
+	scp_dram_stage = NULL;
+}
+
+static void fw_spm_read_version_only(const char *slot)
+{
+	char part[16];
+	u8 *buf;
+	int size;
+
+	if (spm_version_valid || !slot)
+		return;
+	buf = malloc(SPM_DRAM_SIZE);
+	if (!buf)
+		return;
+	fw_part_name(part, sizeof(part), "spmfw", slot);
+	size = loki_fw_load(part, "spmfw", buf, SPM_DRAM_SIZE);
+	if (size > 0 &&
+	    spm_extract_version(buf, size, spm_version,
+				sizeof(spm_version)) == 0) {
+		spm_version_valid = true;
+		log_info("LOKI FW: spmfw version %s\n", spm_version);
+	}
+	free(buf);
+}
+
+int loki_fw_bringup(const char *slot)
+{
+	int ret;
+
+	fw_diag_len = 0;
+
+	if (!slot || !*slot) {
+		fw_log_err("LOKI FW: no slot, cannot bring up firmware\n");
+		loki_expdb_write(fw_diag_buf, fw_diag_len);
+		return -EINVAL;
+	}
+
+	if (loki_fw_started_ok) {
+		log_info("LOKI FW: already started in this session\n");
+		return 0;
+	}
+
+	fw_log_info("LOKI FW: bringup slot %s\n", slot);
+	ret = loki_fw_load_all(slot);
+	if (ret) {
+		fw_log_err("LOKI FW: load_all failed: %d\n", ret);
+		fw_free_scp_staging();
+		loki_expdb_write(fw_diag_buf, fw_diag_len);
+		return ret;
+	}
+
+#if IS_ENABLED(CONFIG_LOKI_SEC)
+	if (!loki_sec_is_present()) {
+		fw_log_err("LOKI FW: EL3 sec hook absent; BL31 rejects FW SMCs\n");
+		fw_free_scp_staging();
+		loki_expdb_write(fw_diag_buf, fw_diag_len);
+		return -ENODEV;
+	}
+	ret = loki_sec_fw_gate(1);
+	if (ret) {
+		fw_log_err("LOKI FW: EL3 fw_gate(1) failed: %d\n", ret);
+		fw_free_scp_staging();
+		loki_expdb_write(fw_diag_buf, fw_diag_len);
+		return ret;
+	}
+#else
+	fw_log_err("LOKI FW: CONFIG_LOKI_SEC=n; BL31 may reject FW SMCs\n");
+#endif
+
+	ret = loki_fw_start();
+#if IS_ENABLED(CONFIG_LOKI_SEC)
+	loki_sec_fw_gate(0);
+#endif
+	fw_free_scp_staging();
+
+	if (ret) {
+		fw_log_err("LOKI FW: start failed: %d\n", ret);
+		loki_expdb_write(fw_diag_buf, fw_diag_len);
+		return ret;
+	}
+
+	loki_fw_started_ok = true;
+	fw_log_info("LOKI FW: all started ok (slot %s)\n", slot);
+	loki_expdb_write(fw_diag_buf, fw_diag_len);
+	return 0;
+}
 
 int loki_fw_boot_load(void)
 {
 	const char *slot;
-	int ret;
 
-	/*
-	 * The slot comes from the android_slot env var, set by
-	 * `bcb ab_select android_slot` in menucmd before the menu
-	 * appears. It is set for every menu boot, Android and
-	 * mainline. If it is missing (a direct `bootm` without the
-	 * menu), skip the loads with a warning rather than failing:
-	 * the boot may be a dry run or a manual boot that does not
-	 * need firmware. Menu boots always have it.
-	 */
 	slot = env_get("android_slot");
 	if (!slot) {
 		log_warning("LOKI FW: android_slot not set, skipping firmware load\n");
 		return 0;
 	}
 
-	ret = loki_fw_load_all(slot);
-	if (ret)
-		return ret;
-
-	loki_fw_loaded = true;
-	return 0;
+	return loki_fw_bringup(slot);
 }
 
 void *loki_fw_el1_entry(void *fdt, void *kernel_ep)
 {
-	/*
-	 * Called from switch_to_el1, at EL2, before the EL drop.
-	 * If the loads ran, stash the real kernel entry and return
-	 * the trampoline, which runs the EL1h SMC phase and then
-	 * jumps to the kernel. If the loads did not run, return the
-	 * kernel entry directly: the trampoline has nothing to do
-	 * and the kernel boots as before. fdt is unused here; the
-	 * trampoline receives it as x0 from armv8_switch_to_el1.
-	 */
 	(void)fdt;
-	if (!loki_fw_loaded)
-		return kernel_ep;
-
-	loki_fw_kernel_ep = (u64)kernel_ep;
-	return loki_fw_el1_trampoline;
+	return kernel_ep;
 }
 
 /*
- * Consys carveouts and the SPM version, DT work. Stock LK
- * consys_init 0x50F342F8 is an FDT hook: it reads emi-size,
- * emi-alignment, and emi-max-addr from the kernel DT, reserves
- * the EMI carveouts, writes the base back as emi-addr, and
- * protects them with EMI MPU regions 27 (consys) and 18 (wifi).
- * LK loads no consys firmware; the WiFi/BT firmware is loaded
- * later by the kernel. This is DT fixup, not a load.
- *
- * The carveout bases are in the free gap between the SPM region
- * end (0x78000000) and the modem region start (0x8C000000).
- * They are validated against the DT props at runtime (alignment
- * and emi-max-addr); a base that does not fit fails loudly.
- * The kernel finds the carveouts through emi-addr and the
- * reserved-memory nodes, not through fixed addresses, so the
- * exact bases only need to be free and valid.
+ * Consys carveouts and the SPM version, DT work.
+ * WIFI_EMI_BASE uses 0xBF000000 (16 MiB-aligned, matching lk_main_dtb
+ * emi-alignment/emi-max-addr and EMIMPU region 18).
  */
 #define CONSYS_EMI_BASE		0x78000000UL
-#define WIFI_EMI_BASE		0x79000000UL
+#define WIFI_EMI_BASE		0xBF000000UL
 #define CONSYS_MMIO_SET	0x10007018UL
 #define CONSYS_MMIO_SET_BITS	0x88001000U
 
@@ -1328,7 +1416,7 @@ static int fw_consys_carveout(void *blob, const char *path,
 	fdt_setprop_u32(blob, parent, "#size-cells", 2);
 	fdt_setprop_empty(blob, parent, "ranges");
 
-	resv = fdt_add_subnode(blob, parent, resv_name);
+	resv = fdt_find_or_add_subnode(blob, parent, resv_name);
 	if (resv < 0)
 		return resv;
 	reg[0] = cpu_to_fdt32(0);
@@ -1396,6 +1484,9 @@ int loki_fw_dt_setup(void *blob)
 {
 	int ret, done = 0;
 
+	if (!spm_version_valid)
+		fw_spm_read_version_only(env_get("android_slot"));
+
 	ret = fw_spm_version_dt(blob);
 	if (ret)
 		return ret;
@@ -1414,11 +1505,6 @@ int loki_fw_dt_setup(void *blob)
 		return ret;
 	done += ret;
 
-	/*
-	 * LK consys_init sets this bit on entry, before the DT work.
-	 * Only if a carveout was done (the DT has consys/wifi); the
-	 * mainline path, which has no such nodes, is unaffected.
-	 */
 	if (done)
 		writel(readl(CONSYS_MMIO_SET) | CONSYS_MMIO_SET_BITS,
 		       CONSYS_MMIO_SET);

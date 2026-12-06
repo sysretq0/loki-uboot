@@ -47,12 +47,14 @@
 #include <ansi.h>
 #include <cli.h>
 #include <command.h>
+#include <env.h>
 #include <errno.h>
 #include <linux/string.h>
 #include <linux/types.h>
 #include <menu.h>
 #include <stdio.h>
 #include <vsprintf.h>
+#include "../board/mediatek/mt6789/firmware.h"
 
 #if IS_ENABLED(CONFIG_LOKI_SEC)
 #include "../board/mediatek/mt6789/sec.h"
@@ -381,16 +383,33 @@ static int do_loki_fw(struct cmd_tbl *cmdtp, int flag, int argc,
 	void *choice = NULL;
 	int id;
 
+	if (argc >= 2 && strcmp(argv[1], "load") == 0) {
+		const char *slot = (argc >= 3) ? argv[2] : env_get("android_slot");
+		int rc;
+
+		if (!slot || !*slot)
+			slot = "a";
+		rc = loki_fw_bringup(slot);
+		if (rc) {
+			printf("loki_fw: firmware bringup failed (slot %s): %d\n",
+			       slot, rc);
+			return CMD_RET_FAILURE;
+		}
+		printf("loki_fw: firmware started (slot %s)\n", slot);
+		return CMD_RET_SUCCESS;
+	}
+
 	loki_fw.active = 0;
 	loki_fw.last_active = -1;
 	loki_fw.count = LOKI_FW_COUNT;
 	loki_fw.para_state = loki_fw_para_state();
-	/* Check the current config, then let toggles override it in
-	 * memory for this session (like old Loki: read boot_para at
-	 * open, toggles flip RAM state). Sec starts from the
-	 * persistent para config; hyp/init have no persistent config
-	 * and start off. */
-	loki_fw_sec_on = (loki_fw.para_state == 1);
+	/* Check the live hook state first (e.g. LOKI_EL3_TRACE_ON_BOOT),
+	 * falling back to the persistent para config if hook is absent. */
+	{
+		int live = loki_fw_sec_state();
+		loki_fw_sec_on = (live >= 0) ? (live == 1)
+					     : (loki_fw.para_state == 1);
+	}
 	loki_fw_hyp_on = 0;
 	loki_fw_init_on = 0;
 
@@ -438,9 +457,11 @@ cleanup:
 	return CMD_RET_SUCCESS;
 }
 
-U_BOOT_CMD(loki_fw, 1, 1, do_loki_fw,
-	"Loki Firmware submenu (session only)",
-	"loki_fw - open the Loki Firmware submenu:\n"
+U_BOOT_CMD(loki_fw, 3, 1, do_loki_fw,
+	"Loki Firmware submenu / manual bringup",
+	"loki_fw        - open the Loki Firmware submenu\n"
+	"loki_fw load [a|b]\n"
+	"               - load and start stock firmware from U-Boot (EL2)\n"
 	"    1. sec  - toggle sec tracing for this session only\n"
 	"    2. hyp  - toggle hyp (not implemented, RAM flag only)\n"
 	"    3. init - toggle init (not implemented, RAM flag only)\n"

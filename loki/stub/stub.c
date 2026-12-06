@@ -29,6 +29,9 @@
 #include "../include/entry.h"
 #include "../include/uart.h"
 
+typedef int (*lk_printf_fn)(const char *fmt, ...);
+typedef int (*lk_logstore_flush_fn)(void);
+
 static void arch_dcache_clean_range(uint64_t start, uint32_t len)
 {
 	for (uint64_t p = start; p < start + len; p += 64)
@@ -67,9 +70,14 @@ int loki_stub_main(void)
 				     LOKI_STUB_MAX_PAYLOAD, &payload_sz, &crc);
 	if (rc != 0) {
 		loki_uart_puts("loki: stub load failed, returning to LK\n");
+		((lk_printf_fn)LOKI_LK_PRINTF)("loki: stub load failed rc=%d\n", rc);
+		((lk_logstore_flush_fn)LOKI_LK_LOGSTORE_FLUSH)();
 		return 0;
 	}
 
+	((lk_printf_fn)LOKI_LK_PRINTF)("loki: chainload %u bytes crc=0x%x\n",
+				       payload_sz, crc);
+	((lk_logstore_flush_fn)LOKI_LK_LOGSTORE_FLUSH)();
 	loki_stub_chainload(payload_sz);
 	return 0;
 }

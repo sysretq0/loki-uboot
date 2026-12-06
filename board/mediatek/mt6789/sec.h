@@ -85,4 +85,8 @@ int loki_sec_early_enable(void);
  * (must be a multiple of 24 and fit in the ring). */
 int loki_sec_ring_read(u64 off, u64 *buf, u32 len);
 
+/* Open/close BL31's LK-stage firmware SMC gate (0x482436b8).
+ * Returns 0 on success, negative on error. */
+int loki_sec_fw_gate(int enable);
+
 #endif /* LOKI_SEC_H */

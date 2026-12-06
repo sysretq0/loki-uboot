@@ -24,6 +24,7 @@
 #define LOKI_EL3_CMD_TRACE_STATUS	2U
 #define LOKI_EL3_CMD_READ_RING		3U
 #define LOKI_EL3_CMD_FREEZE_EARLY	4U
+#define LOKI_EL3_CMD_FW_GATE		5U
 #define LOKI_EL3_MAGIC			0x4C4F4B49U
 
 int loki_sec_smc(u32 cmd, u64 a1, u64 a2, u64 a3,
@@ -67,15 +68,21 @@ int loki_sec_disable(void)
 			    NULL, NULL, NULL);
 }
 
+int loki_sec_fw_gate(int enable)
+{
+	return loki_sec_smc(LOKI_EL3_CMD_FW_GATE, enable ? 1ULL : 0ULL, 0, 0,
+			    NULL, NULL, NULL);
+}
+
 int loki_sec_status(u32 *status, u64 *write_seq)
 {
-	u64 st = 0, seq = 0;
+	u64 seq = 0;
 	int rc = loki_sec_smc(LOKI_EL3_CMD_TRACE_STATUS, 0, 0, 0,
-			      &st, &seq, NULL);
-	if (rc != 0)
+			      &seq, NULL, NULL);
+	if (rc < 0)
 		return rc;
 	if (status)
-		*status = (u32)st;
+		*status = (u32)rc;
 	if (write_seq)
 		*write_seq = seq;
 	return 0;
@@ -89,14 +96,25 @@ int loki_sec_ring_read(u64 off, u64 *buf, u32 len)
 	    off + len > (u64)LOKI_SEC_RING_SIZE)
 		return -EINVAL;
 	for (i = 0; i < len; i += 24U) {
-		u64 v0 = 0, v1 = 0, v2 = 0;
-		int rc = loki_sec_smc(LOKI_EL3_CMD_READ_RING, off + i, 0, 0,
-				      &v0, &v1, &v2);
+		u64 v[3] = { 0, 0, 0 };
+		u64 smc_off = off + i;
+		u32 rem = (len - i) / 8U;
+		u32 n = rem < 3U ? rem : 3U;
+		u32 shift = 0U;
+		u32 k;
+		int rc;
+
+		if (smc_off + 24ULL > (u64)LOKI_SEC_RING_SIZE) {
+			u64 aligned = (u64)LOKI_SEC_RING_SIZE - 24ULL;
+			shift = (u32)((smc_off - aligned) / 8ULL);
+			smc_off = aligned;
+		}
+		rc = loki_sec_smc(LOKI_EL3_CMD_READ_RING, smc_off, 0, 0,
+				  &v[0], &v[1], &v[2]);
 		if (rc != 0)
 			return rc;
-		buf[i / 8U] = v0;
-		buf[i / 8U + 1U] = v1;
-		buf[i / 8U + 2U] = v2;
+		for (k = 0; k < n; k++)
+			buf[i / 8U + k] = v[shift + k];
 	}
 	return 0;
 }

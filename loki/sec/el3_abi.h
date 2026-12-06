@@ -45,6 +45,7 @@
 #define LOKI_EL3_CMD_TRACE_STATUS	2U	/* read-only status + write_seq + ring_pa */
 #define LOKI_EL3_CMD_READ_RING		3U	/* x2=byte_off -> r0=0, r1..r3=3x u64 */
 #define LOKI_EL3_CMD_FREEZE_EARLY	4U	/* freeze the early ring (no args) */
+#define LOKI_EL3_CMD_FW_GATE		5U	/* x2=1 open LK FW SMCs, x2=0 close */
 
 /* Filter mask bits (x3 in TRACE_CTRL) */
 #define LOKI_TRACE_FILTER_SKIP_LPM	(1U << 0)
