@@ -72,14 +72,42 @@ rejected them and the firmware never started. Fixed in 3
 commits on top of the implementation. U-Boot now drops to
 EL1 before booting the kernel (CONFIG_ARMV8_SWITCH_TO_EL1).
 The loads are split: EL2 phase (loki_fw_load_all, partition
-reads, SRAM copies, register pokes) runs in do_bootm_linux
-before the EL drop, for both Android and mainline boots;
-EL1h phase (loki_fw_start, only the SMCs) runs from the
-EL1 trampoline (board/mediatek/mt6789/fw_trampoline.S)
-after the drop, before the kernel entry. The kernel is
-booted at EL1, so it cannot load the firmware either. The
-old boot_android_normal call is removed. Image SHA
+reads, heap staging for SCP, DPM SRAM power-up and start,
+modem MTCMOS) runs in do_bootm_linux before the EL drop,
+for both Android and mainline boots; EL1h phase
+(loki_fw_start, the SMCs plus the SCP copies and register
+writes) runs from the EL1 trampoline
+(board/mediatek/mt6789/fw_trampoline.S) after the drop,
+before the kernel entry. The kernel is booted at EL1, so it
+cannot load the firmware either. The old
+boot_android_normal call is removed. Image SHA
 e3a28846d54b3957fd6c3502b22a8b31b2b4020285a999975f076a44f9f07941.
+
+SCP sub 2 fix 2026-12-06: that EL-fix image still failed
+on hardware with SCP sub 2 SMC returning -1. The EL2
+experiment (issuing the SMCs from EL2, no EL drop)
+rebooted the phone immediately, with no error. Reverse
+engineering the stock LK sequence (disassembly + the
+stock LK boot log + the tracer, all three agreeing)
+showed the cause: stock LK issues sub 2 immediately
+after reserving the SCP DRAM region, before a single
+byte is written to it. U-Boot wrote the images, the
+SRAM copy, the info words, and the register pokes
+first, then issued sub 2. ATF returns -1 on a region
+that already holds data. Fixed by restructuring the
+split: EL2 only stages the SCP images in heap buffers;
+EL1h issues sub 2 first on the pristine region, then
+reset-hold, clock-register reset, zero SRAM, copy
+staging to DRAM and SRAM, info words, sub 1, sub 3,
+register writes, sub 4, sub 5, cache clean, EMIMPU,
+sub 0, EMIMPU. The missing clock-register reset and
+reset-hold writes were added at the same time. The
+modem image placement was also proven wrong by the
+same work and fixed: md1rom 0xDC000000, md1drdi
+0xE1400000, md1dsp 0xE3200000 (was 0x8E000000 /
+0x90000000 / 0x92000000, which are the CCCI shared
+memory regions, not image locations). Not yet tested
+on hardware.
 
 Implemented:
 - Shared loader helper: replicates LK `0x50F5BAAC`
@@ -115,9 +143,12 @@ Still to do (hardware test, when the user says so):
   intended behavior, and the log line says which load
   and why.
 - If the modem does not come up, the image placement
-  (md1rom 0x8E000000, md1dsp 0x90000000, md1drdi
-  0x92000000) is the first suspect: it is inferred from
-  the trace, not proven from the md1rom CHECK_HEADER.
+  is no longer the first suspect: it is proven from the
+  stock LK boot log and the disassembly (md1rom
+  0xDC000000, md1drdi 0xE1400000, md1dsp 0xE3200000).
+  If the modem still fails, the next suspects are the
+  CHECK_HEADER region table interpretation and the
+  sub 3 / EMIMPU replay.
 - `sspm_set_fdt` equivalent (shared-RAM reservation +
   `sspm_res_ram_start` DT property) is still undecided.
 - Whether the kernel overwrites the firmware regions:

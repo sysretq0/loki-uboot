@@ -9,13 +9,22 @@
  *
  * The loads are split in two phases because of the exception
  * level. U-Boot runs at EL2, but the firmware SMCs only accept
- * EL1h. The EL2 phase (loki_fw_load_all) loads the images from
- * their partitions into DRAM, copies them to SRAM, and does the
- * register pokes. The EL1h phase (loki_fw_start) issues only
- * the SMCs, from the EL1 trampoline, after the EL drop and
- * before the kernel entry. The kernel is booted at EL1 (see
- * CONFIG_ARMV8_SWITCH_TO_EL1), so it cannot load the firmware
- * either; U-Boot must do it, after the drop.
+ * EL1h. The EL2 phase (loki_fw_load_all) reads the images from
+ * their partitions into DRAM or heap staging, and does the
+ * register pokes that do not touch the SCP. The EL1h phase
+ * (loki_fw_start) issues the SMCs, from the EL1 trampoline,
+ * after the EL drop and before the kernel entry. The kernel is
+ * booted at EL1 (see CONFIG_ARMV8_SWITCH_TO_EL1), so it cannot
+ * load the firmware either; U-Boot must do it, after the drop.
+ *
+ * SCP is split further. Stock LK issues sub 2 on the pristine
+ * SCP DRAM region, before any byte is written to it, and ATF
+ * returns -1 if the region already holds data. So the EL2
+ * phase only stages the SCP images in heap buffers. The EL1h
+ * phase issues sub 2 first, then copies staging to DRAM and
+ * SRAM and runs the rest of the SCP sequence. SPM and the
+ * modem are loaded directly to their DRAM regions at EL2, as
+ * stock LK does (stock copies them there before their SMCs).
  *
  * This header is the U-Boot side of that work. The shared loader
  * helper mirrors stock LK's 0x50F5BAAC(partition, image, dest,
@@ -48,13 +57,15 @@ int loki_fw_load(const char *part_name, const char *image_name,
 		 void *dest, u32 max_size);
 
 /*
- * loki_fw_load_scp - EL2 phase: load the SCP (tinysys) firmware.
+ * loki_fw_load_scp - EL2 phase: stage the SCP (tinysys) firmware.
  *
  * Loads tinysys-scp-RV55_A and tinysys-scp-RV55_A_dram from the
- * slotted `scp` partition (slot is "a" or "b"), reserves the
- * 6 MiB DRAM at 0xBF800000, copies the first 8 KiB to SCP SRAM,
- * and writes the info words and the 0x107A5080 registers. No
- * SMCs; they run in the EL1h phase. Returns 0 or a negative
+ * slotted `scp` partition (slot is "a" or "b") into heap staging
+ * buffers and flushes them to DRAM. It touches nothing in the
+ * SCP DRAM, SRAM, or SCP registers: stock LK issues sub 2 on
+ * the pristine region, and ATF returns -1 if the region already
+ * holds data. The copies and the rest of the SCP sequence run
+ * in the EL1h phase, after sub 2. Returns 0 or a negative
  * errno. Fails loudly.
  */
 int loki_fw_load_scp(const char *slot);
@@ -95,21 +106,24 @@ int loki_fw_load_dpm(const char *slot);
  * loki_fw_load_modem - EL2 phase: load the modem firmware.
  *
  * Loads md1rom, md1dsp, md1drdi from the slotted `md1img`
- * partition (slot is "a" or "b") into the modem region, and
- * does the MTCMOS power-on. No SMCs; they run in the EL1h
- * phase. Returns 0 or a negative errno. Fails loudly.
+ * partition (slot is "a" or "b") into the modem region
+ * (md_mem_usage, 0xDC000000), and does the MTCMOS power-on.
+ * No SMCs; they run in the EL1h phase. Returns 0 or a negative
+ * errno. Fails loudly.
  *
- * Image placement is inferred from the trace (see the comment at
- * MD_MD1ROM_ADDR), not proven from the md1rom CHECK_HEADER. If
- * the modem does not come up, the placement is the first suspect.
+ * Image placement is proven by the stock LK boot log and the
+ * disassembly: md1rom at 0xDC000000, md1drdi at 0xE1400000,
+ * md1dsp at 0xE3200000 (offsets from the md1rom CHECK_HEADER
+ * region table).
  */
 int loki_fw_load_modem(const char *slot);
 
 /*
  * loki_fw_load_all - EL2 phase: load all stock firmware images.
  *
- * Loads the images from their partitions into DRAM, copies them
- * to SRAM where needed, and does the register pokes. No SMCs.
+ * Reads the images from their partitions into DRAM or heap
+ * staging, and does the register pokes that do not touch the
+ * SCP (DPM SRAM power-up and start, modem MTCMOS). No SMCs.
  * Stock LK order: SCP, SPM, DPM, modem. The consys carveouts
  * are DT fixup and run later, in ft_board_setup. Slot is the
  * letter ("a" or "b"). Returns 0 or a negative errno. Fails
@@ -121,15 +135,18 @@ int loki_fw_load_modem(const char *slot);
 int loki_fw_load_all(const char *slot);
 
 /*
- * loki_fw_start - EL1h phase: issue all the firmware SMCs.
+ * loki_fw_start - EL1h phase: start all the firmware.
  *
  * Runs at EL1h, after the EL drop, with the MMU off, from the
- * EL1 trampoline. Only SMCs, in the hardware-proven order:
- * SCP, SPM, modem, late EMIMPU. The SMCs only accept EL1h;
- * ATF rejects them from EL2. The loads must have finished
- * first, in loki_fw_load_all. Returns 0 or a negative errno.
- * Fails loudly. The trampoline cannot return to EL2, so the
- * boot must not continue on failure.
+ * EL1 trampoline. The SMCs only accept EL1h; ATF rejects them
+ * from EL2. Order is the hardware-proven order: SCP, SPM,
+ * modem, late EMIMPU. The loads must have finished first, in
+ * loki_fw_load_all. SCP does more than SMCs here: sub 2 runs
+ * first on the pristine region, then the staged images are
+ * copied to DRAM and SRAM and the rest of the SCP sequence
+ * runs. Returns 0 or a negative errno. Fails loudly. The
+ * trampoline cannot return to EL2, so the boot must not
+ * continue on failure.
  */
 int loki_fw_start(void);
 

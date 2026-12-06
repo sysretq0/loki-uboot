@@ -255,17 +255,23 @@ go through it.
   The hardware trace puts the region at `0x8C000000`
   (the lowest sub 3 region address) and the AP-MD shared
   memory at `0xDC000000`.
-- Image placement (U-Boot, inferred, not proven): the
-  loader takes the image offsets from the md1rom
-  CHECK_HEADER region table (LK 0x50F1CEE4/0x50F1DC98),
-  which was not decoded. The trace's sub 3 regions are
-  32 MiB apart and each load image fits one region, so
-  U-Boot places md1rom at `0x8E000000`, md1dsp at
-  `0x90000000`, md1drdi at `0x92000000` (the first three
-  sub 3 region addresses, indices 0-2). The sub 0xC arg
-  `0x8E810000` lands inside md1rom at that placement,
-  which supports it. If the modem does not come up, the
-  placement is the first suspect.
+- Image placement (U-Boot, proven 2026-12-06 by the
+  stock LK boot log `pl_lk_0_dqi0.txt` and the
+  disassembly of `load_soc_modem_image_only` /
+  `load_image_by_name`): stock LK loads the images
+  into `md_mem_usage` at `0xDC000000`. md1rom at
+  `0xDC000000` (offset 0), md1drdi at `0xE1400000`
+  (offset 0x05400000), md1dsp at `0xE3200000`
+  (offset 0x07200000). The offsets come from the
+  md1rom CHECK_HEADER region table. The final mblock
+  list confirms `md_mem_usage` fragments at
+  `0xDC000000` (0x13F0000), `0xDDC00000`, `0xDE800000`,
+  `0xE3200000` (0xE00000). The old placement (md1rom
+  `0x8E000000`, md1dsp `0x90000000`, md1drdi
+  `0x92000000`) was wrong: those are the CCCI
+  shared-memory regions (`ap_md_nc_smem`
+  `0x8E000000`, `ap_md_c_smem` `0x8C000000`),
+  registered via sub 3, not image locations.
 - Hardware-proven (early ring, 2026-12-06, SEQ 73-111,
   t=6.8697-6.8726):
   - SEQ 73: sub 1, a=(0x1, 0xDC000000, 0x0, 0x0).
@@ -453,18 +459,25 @@ so ATF rejected them and the firmware never started.
 The kernel is booted at EL1, so it cannot load the
 firmware either. The work is split across the EL drop:
 
-- **EL2 phase** (`loki_fw_load_all`): partition reads,
-  SRAM copies, info words, register pokes, MTCMOS.
-  No SMCs. Runs in `do_bootm_linux`
+- **EL2 phase** (`loki_fw_load_all`): partition reads
+  into DRAM or heap staging, DPM SRAM power-up and start,
+  modem MTCMOS. No SMCs. Runs in `do_bootm_linux`
   (`arch/arm/lib/bootm.c`), via the weak hook
   `loki_fw_boot_load`, before `boot_jump_linux()`,
   for every real Linux boot, not FAKE_GO dry runs.
   The slot comes from the `android_slot` env var, set
   by `ab_select` in `menucmd`. A missing slot env var
-  skips the loads with a warning.
-- **EL1h phase** (`loki_fw_start`): only the SMCs, in
-  the hardware-proven order. Runs from the EL1
-  trampoline after the drop, before the kernel entry.
+  skips the loads with a warning. SCP is staged here,
+  not loaded: both images go to heap staging buffers,
+  and the SCP DRAM, SRAM, and registers are not
+  touched. Stock LK issues sub 2 on the pristine
+  region, and ATF returns -1 if the region already
+  holds data (see SCP sub 2 ordering, below).
+- **EL1h phase** (`loki_fw_start`): the SMCs, in the
+  hardware-proven order, plus the SCP copies and
+  register writes, which run after sub 2. Runs from
+  the EL1 trampoline after the drop, before the kernel
+  entry.
   `switch_to_el1` passes `loki_fw_el1_entry` (weak,
   returns the kernel entry on other boards) as the
   entry to `armv8_switch_to_el1`. If the loads ran,
@@ -504,15 +517,44 @@ deliberately unmapped in U-Boot's `mem_map`
 speculative accesses cannot trigger bus firewall
 SErrors). The MMIO window (0x0..0x20000000) is mapped,
 so the SRAM and control register pokes work directly.
-Before writing a firmware DRAM window, the loader maps
-it with `mmu_map_region()` as Normal memory (the same
-mechanism simplefb uses for the framebuffer). The kernel
-builds its own page tables; the mapping is only for the
-load. Windows mapped: SCP DRAM 0xBF800000 (6 MiB), SPM
-0x77FF0000 (64 KiB), modem 0x8C000000 (512 MiB). The DPM
-needs no DRAM mapping (heap staging, SRAM copies). The
-consys carveouts need no mapping (DT reservation only,
-the kernel maps them).
+Before writing a firmware DRAM window at EL2, the
+loader maps it with `mmu_map_region()` as Normal memory
+(the same mechanism simplefb uses for the
+framebuffer). The kernel builds its own page tables;
+the mapping is only for the load. Windows mapped at
+EL2: SPM 0x77FF0000 (64 KiB), modem 0xDC000000
+(512 MiB). The SCP DRAM window (0xBF800000) is NOT
+mapped at EL2: it is written at EL1h with the MMU off,
+after sub 2, so no mapping is needed or wanted. The
+DPM needs no DRAM mapping (heap staging, SRAM copies).
+The consys carveouts need no mapping (DT reservation
+only, the kernel maps them).
+
+### SCP sub 2 ordering (2026-12-06)
+
+Stock LK issues SMC sub 2 immediately after reserving
+the SCP DRAM region, before a single byte is written
+to it (reserve+sub 2 function `0x50F27984`: reserve,
+then SMC, result ignored). The first U-Boot
+implementation did the opposite: it loaded both images,
+copied to SRAM, wrote the info words and the
+`0x107A5080` registers, dropped to EL1h, and only then
+issued sub 2. ATF returned -1. The EL2 SMC experiment
+(issuing the SMCs from EL2) rebooted the phone
+immediately, with no error. The fix, in
+`firmware.c`, reproduces stock LK's order exactly:
+stage the images in heap buffers at EL2, issue sub 2
+first at EL1h on the pristine region, then reset-hold,
+clock-register reset, zero SRAM, copy staging to DRAM
+and SRAM, info words, sub 1, sub 3, register writes,
+sub 4, sub 5, cache clean, EMIMPU, sub 0, EMIMPU.
+The EL, the FID, and the args were never the problem;
+the order was. The clock-register reset (LK
+`0x50F27090` onwards) writes a descending mask
+`0x7fffffff` to `0x0` to each of six `scp_clkreg`
+registers, in order 0xC0, 0xC4, 0xC8, 0xCC, 0x80,
+0x2C. Its purpose is unproven; the final value in
+each register is 0.
 
 What is implemented, and what it can skip, is now:
 **Implemented:** items 1-6 below (SCP, SPM, DPM, modem,
@@ -605,14 +647,15 @@ would not appear here. That is expected, not a gap.
   with each sub-command is still unproven.
 - What ATF does with SPM SMC `0x82000410` — no SPM SRAM
   address appears in LK.
-- Modem image placement: inferred from the trace (see
-  Modem section), not proven from the md1rom
-  CHECK_HEADER region table. If the modem does not come
-  up, the placement is the first suspect. The
-  CHECK_HEADER layout (magic, header_verno, region
-  table) was not decoded.
 - The second sub 3 group (indices 4-7 re-registered at
   lower addresses): second domain or overwrite, unproven.
+- Whether the SPM and modem SMCs also validate region
+  state the way SCP sub 2 does. Stock LK loads SPM and
+  the modem images to their DRAM regions before their
+  SMCs, and U-Boot does the same, so the end state
+  matches. If either SMC returns an error on hardware,
+  revisit the ordering for that firmware the same way
+  SCP sub 2 was fixed.
 - The late EMIMPU calls (SEQ 132-137): attribution
   unproven (they may belong to a later LK stage, not the
   modem load). Args are exact from the trace.

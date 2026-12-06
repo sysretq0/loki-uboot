@@ -307,7 +307,23 @@ static void fw_part_name(char *buf, size_t size, const char *base,
 
 /*
  * SCP (tinysys), stock LK loader 0x50F26FC4, wrapper 0x50F5DE58.
- * Hardware-proven by the SMC trace, docs/firmware-loading.md.
+ * Hardware-proven by the SMC trace, docs/firmware-loading.md,
+ * and the stock LK boot log (pl_lk_0_dqi0.txt).
+ *
+ * Stock LK order (proven by disassembly + log + tracer, all
+ * three agree): reserve SCP-reserved, sub 2 on the pristine
+ * region, map it, reset-hold, clock-register reset, zero SRAM,
+ * load images to staging, copy to DRAM and SRAM, info words,
+ * sub 1, sub 3, register writes, sub 4, sub 5, cache clean,
+ * EMIMPU, sub 0, EMIMPU.
+ *
+ * The split follows that order. The EL2 phase only reads the
+ * partitions into heap staging buffers and flushes them. It
+ * touches nothing in the SCP DRAM, SRAM, or SCP registers.
+ * The EL1h phase issues sub 2 first, on the pristine region,
+ * then does the copies and the rest of the sequence. Issuing
+ * sub 2 after writing the region returns -1 from ATF; that is
+ * what the old code did, and why SCP failed.
  */
 #define SCP_DRAM_BASE		0xBF800000UL
 #define SCP_DRAM_SIZE		0x600000UL	/* 6 MiB */
@@ -316,59 +332,178 @@ static void fw_part_name(char *buf, size_t size, const char *base,
 #define SCP_SRAM_SIZE		0xC0000UL	/* 768 KiB, LK DTB scp_sramSize */
 #define SCP_SRAM_COPY_SIZE	0x2000UL	/* first 8 KiB of RV55_A */
 #define SCP_REG_BASE		0x107A5080UL
+#define SCP_CFGREG_CORE0	0x10730000UL	/* reset-hold at +4 */
+#define SCP_CFGREG_CORE1	0x10740000UL	/* reset-hold at +4 */
+#define SCP_CLKREG_BASE		0x10721000UL	/* scp_clkreg */
 #define SCP_SHARED_BASE		0x8F000000UL
 #define SCP_SHARED_SIZE		0x7A0000UL
 #define SCP_SMC_FID		0xC200040FU
+#define SCP_MAX_IMAGE		0x200000UL	/* 2 MiB max per image, LK */
 
 /*
- * SCP DRAM image base/size, stashed by the EL2 load phase for the
- * EL1h start phase. Sub 1 takes (dram_base, dram_size). The start
- * phase runs after the EL drop, so it cannot recompute them.
+ * SCP staging, stashed by the EL2 load phase for the EL1h start
+ * phase. The EL2 phase loads both images into heap staging
+ * buffers and flushes them to DRAM. The EL1h phase copies
+ * staging to the SCP DRAM and SRAM, after sub 2. The staging
+ * pointers are heap addresses in U-Boot's identity-mapped DRAM
+ * (0x51000000..0x6F000000, see mt6789_mem_map), so they are
+ * usable as physical addresses at EL1h with the MMU off. They
+ * are not freed; the kernel takes the memory when it boots.
+ *
+ * Sub 1 takes (dram_base, dram_size). The start phase runs
+ * after the EL drop, so it cannot recompute them.
  */
+static u8 *scp_rv55_stage;
+static u32 scp_rv55_size;
+static u8 *scp_dram_stage;
 static u32 scp_dram_base;
 static u32 scp_dram_size;
 
 int loki_fw_load_scp(const char *slot)
 {
 	char part[16];
-	u32 dram_base = SCP_DRAM_BASE + SCP_DRAM_DRAM_OFF;
-	u32 dram_end;
 	int rv55_size, dram_size;
-	int ret;
 
 	fw_part_name(part, sizeof(part), "scp", slot);
 
 	/*
-	 * The SCP DRAM window is deliberately unmapped in U-Boot's
-	 * mem_map (arch/arm/mach-mediatek/mt6789/init.c: the
-	 * 0x70000000..0xFDFFFFFF windows are left unmapped so
-	 * speculative accesses cannot trigger bus firewall SErrors).
-	 * Map it now, as Normal memory, so the images can be written.
-	 * The kernel builds its own page tables; this mapping is only
-	 * for the load. mmu_map_region splits 2 MiB blocks into 4 KiB
-	 * pages where the range is not 2 MiB aligned.
-	 *
-	 * EL2 phase: loads, SRAM copy, info words, register writes.
-	 * No SMCs here. The SMCs only accept EL1h, so they run in
-	 * loki_fw_start_scp, after the EL drop. The relative order
-	 * of the SMCs is preserved there (sub 2, 1, 3, 4, 5, EMIMPU,
-	 * sub 0, EMIMPU). The loads must finish before sub 1 starts
-	 * the SCP; sub 2 only needs to run before sub 1.
+	 * EL2 phase: read both images into heap staging buffers
+	 * and flush them to DRAM. Nothing else. The SCP DRAM
+	 * window (0xBF800000) is deliberately unmapped in
+	 * U-Boot's mem_map and stays unmapped here; the SCP SRAM
+	 * and SCP registers are not touched either. Stock LK
+	 * issues sub 2 on the pristine region, before any byte
+	 * is written to it, and ATF returns -1 if the region
+	 * already holds data. The copies to DRAM and SRAM, the
+	 * info words, and the register writes all run in
+	 * loki_fw_start_scp, after sub 2.
 	 */
-	mmu_map_region(SCP_DRAM_BASE, SCP_DRAM_SIZE, false);
+	scp_rv55_stage = malloc(SCP_MAX_IMAGE);
+	scp_dram_stage = malloc(SCP_MAX_IMAGE);
+	if (!scp_rv55_stage || !scp_dram_stage) {
+		log_err("LOKI FW: SCP staging alloc failed\n");
+		return -ENOMEM;
+	}
 
-	/* Zero the SRAM, as LK does (0x50F58ECC), then load both
-	 * images into DRAM. */
-	memset((void *)SCP_SRAM_BASE, 0, SCP_SRAM_SIZE);
 	rv55_size = loki_fw_load(part, "tinysys-scp-RV55_A",
-				 (void *)SCP_DRAM_BASE, 0x200000);
+				 scp_rv55_stage, SCP_MAX_IMAGE);
 	if (rv55_size < 0)
 		return rv55_size;
 	dram_size = loki_fw_load(part, "tinysys-scp-RV55_A_dram",
-				 (void *)(ulong)dram_base, 0x200000);
+				 scp_dram_stage, SCP_MAX_IMAGE);
 	if (dram_size < 0)
 		return dram_size;
-	flush_dcache_range(SCP_DRAM_BASE, dram_base + dram_size);
+
+	/*
+	 * Flush the staging buffers to DRAM. The EL1h phase
+	 * runs with the MMU off and reads the staging buffers
+	 * by physical address; the data must be in DRAM, not
+	 * only in the data cache, by then.
+	 */
+	flush_dcache_range((ulong)scp_rv55_stage,
+			   (ulong)scp_rv55_stage + rv55_size);
+	flush_dcache_range((ulong)scp_dram_stage,
+			   (ulong)scp_dram_stage + dram_size);
+
+	/* Stash the sizes and the dram base for the EL1h phase. */
+	scp_rv55_size = rv55_size;
+	scp_dram_size = dram_size;
+	scp_dram_base = SCP_DRAM_BASE + SCP_DRAM_DRAM_OFF;
+
+	log_info("LOKI FW: SCP staged (RV55_A %d bytes, dram %d bytes)\n",
+		 rv55_size, dram_size);
+	return 0;
+}
+
+/*
+ * scp_clk_reset - reset the SCP clock registers.
+ *
+ * Stock LK (0x50F27090 onwards) writes a descending mask
+ * sequence to each of six scp_clkreg registers, in this order:
+ * 0xC0, 0xC4, 0xC8, 0xCC, 0x80, 0x2C. Each register gets the
+ * values 0x7fffffff, 0x3fffffff, 0x1fffffff, ..., 0x1, 0x0:
+ * each write clears one more bit, ending at 0. The compiler
+ * unrolled it in LK; this loop reproduces the exact writes.
+ * Purpose unproven; most plausibly an SCP clock reset. The
+ * final value in each register is 0.
+ */
+static void scp_clk_reset(void)
+{
+	static const u32 offs[] = { 0xC0, 0xC4, 0xC8, 0xCC, 0x80, 0x2C };
+	unsigned int i;
+	u32 v;
+
+	for (i = 0; i < ARRAY_SIZE(offs); i++) {
+		v = 0x7fffffff;
+		for (;;) {
+			writel(v, SCP_CLKREG_BASE + offs[i]);
+			if (!v)
+				break;
+			v >>= 1;
+		}
+	}
+}
+
+/*
+ * loki_fw_start_scp - EL1h phase: the full SCP sequence.
+ *
+ * Runs at EL1h, after the EL drop, with the MMU off, from the
+ * EL1 trampoline. The EL2 phase only staged the images; this
+ * function does everything else, in stock LK's exact order
+ * (loader 0x50F26FC4, wrapper 0x50F5DE58, reserve+sub 2
+ * 0x50F27984, proven by disassembly + log + tracer):
+ *
+ *   sub 2 (pristine region) -> reset-hold -> clock reset ->
+ *   zero SRAM -> copy staging to DRAM -> duplicate dram image
+ *   -> copy 8 KiB to SRAM -> info words -> sub 1 -> sub 3 ->
+ *   register writes -> sub 4 -> sub 5 -> cache clean -> EMIMPU
+ *   -> sub 0 -> EMIMPU.
+ *
+ * All addresses here are physical. The staging pointers are
+ * heap addresses in identity-mapped DRAM, so they work with
+ * the MMU off. The DRAM, SRAM, and registers are physical
+ * addresses, reachable directly. memcpy/memset are the generic
+ * C versions (CONFIG_USE_ARCH_MEMCPY/MEMSET are not set), so
+ * they use plain loads and stores, no NEON.
+ */
+static int loki_fw_start_scp(void)
+{
+	u32 dram_base = scp_dram_base;
+	u32 dram_end;
+	int ret;
+
+	/*
+	 * Sub 2 FIRST, on the pristine region. Trace SEQ 62.
+	 * Nothing has been written to the SCP DRAM, SRAM, or SCP
+	 * registers yet. ATF returns -1 if the region already
+	 * holds data; that is the bug this reorder fixes.
+	 */
+	ret = fw_smc_check(SCP_SMC_FID, 2, SCP_DRAM_BASE, SCP_DRAM_SIZE,
+			   0, "SCP sub 2");
+	if (ret)
+		return ret;
+
+	/*
+	 * Reset-hold: [scp_cfgreg_core0+4] = 1,
+	 * [scp_cfgreg_core1+4] = 1. LK 0x50F27080/88.
+	 */
+	writel(1, SCP_CFGREG_CORE0 + 4);
+	writel(1, SCP_CFGREG_CORE1 + 4);
+
+	/* Clock-register reset. LK 0x50F27090 onwards. */
+	scp_clk_reset();
+
+	/* Zero the SRAM, as LK does (0x50F58ECC). */
+	memset((void *)SCP_SRAM_BASE, 0, SCP_SRAM_SIZE);
+
+	/*
+	 * Copy the staged images to DRAM. RV55_A at the base,
+	 * dram image at base + 2 MiB. LK loads them to staging
+	 * VAs 0x20B0000/0x22B0000 (2 MiB stride) and copies from
+	 * there; the heap staging buffers play that role here.
+	 */
+	memcpy((void *)SCP_DRAM_BASE, scp_rv55_stage, scp_rv55_size);
+	memcpy((void *)(ulong)dram_base, scp_dram_stage, scp_dram_size);
 
 	/*
 	 * LK duplicates the dram image at dram_base +
@@ -377,24 +512,26 @@ int loki_fw_load_scp(const char *slot)
 	 * possibly the second hart (LK DTB says twohart = 1).
 	 * Reproduce it exactly.
 	 */
-	dram_end = dram_base + ALIGN(dram_size, 1024);
+	dram_end = dram_base + ALIGN(scp_dram_size, 1024);
 	memcpy((void *)(ulong)dram_end, (void *)(ulong)dram_base,
-	       dram_size);
-	flush_dcache_range(dram_base, dram_end + dram_size);
+	       scp_dram_size);
+
+	/*
+	 * Cache-clean the DRAM copies, so ATF and the SCP see
+	 * them in DRAM. The EL2 phase flushed the staging
+	 * buffers; this flushes the copies made here.
+	 */
+	flush_dcache_range(SCP_DRAM_BASE, dram_end + scp_dram_size);
 
 	/* Copy the first 8 KiB of RV55_A to SCP SRAM. LK 0x50F27784. */
-	memcpy((void *)SCP_SRAM_BASE, (void *)SCP_DRAM_BASE,
-	       SCP_SRAM_COPY_SIZE);
+	memcpy((void *)SCP_SRAM_BASE, scp_rv55_stage, SCP_SRAM_COPY_SIZE);
 
 	/*
 	 * Info words, offsets from the SRAM base. LK 0x50F2779c
-	 * onwards writes them after the 8 KiB copy. The image has
-	 * zeros at +4..+28 and the reset vector (JAL) at +0 is left
-	 * alone. Corrected from the disassembly: the words start at
-	 * +4, not +0, and the scpctl word is at +44, not +40. An
-	 * earlier reading had them shifted by one word; the
-	 * disassembly (stp w8, w21, [x25] with x25 = SRAM + 4)
-	 * settles it.
+	 * onwards writes them after the 8 KiB copy. The reset
+	 * vector (JAL) at +0 is left alone. The words start at
+	 * +4, not +0, and the scpctl word is at +44, not +40
+	 * (disassembly: stp w8, w21, [x25] with x25 = SRAM + 4).
 	 *   +4:  RV55_A DRAM base
 	 *   +8:  SRAM copy size (0x2000)
 	 *   +12: DRAM base + 0x2000
@@ -407,53 +544,15 @@ int loki_fw_load_scp(const char *slot)
 	writel(SCP_DRAM_BASE, SCP_SRAM_BASE + 4);
 	writel(SCP_SRAM_COPY_SIZE, SCP_SRAM_BASE + 8);
 	writel(SCP_DRAM_BASE + SCP_SRAM_COPY_SIZE, SCP_SRAM_BASE + 12);
-	writel(min_t(u32, rv55_size, SCP_SRAM_SIZE), SCP_SRAM_BASE + 16);
+	writel(min_t(u32, scp_rv55_size, SCP_SRAM_SIZE),
+	       SCP_SRAM_BASE + 16);
 	writel(dram_base, SCP_SRAM_BASE + 20);
-	writel(dram_size, SCP_SRAM_BASE + 24);
+	writel(scp_dram_size, SCP_SRAM_BASE + 24);
 	writel(dram_end, SCP_SRAM_BASE + 28);
 	writel(0, SCP_SRAM_BASE + 44);
 
-	/*
-	 * Register writes at 0x107A5080, between sub 3 and sub 4
-	 * in LK's order. LK 0x50F2783c onwards, after a dsb.
-	 * Register pokes, not SMCs, so they run here at EL2. The
-	 * SMC order is preserved in loki_fw_start_scp.
-	 */
-	__asm__ volatile("dsb sy" : : : "memory");
-	writel(0x11111011, SCP_REG_BASE);
-	writel(1, SCP_REG_BASE + 4);
-	writel(0, SCP_REG_BASE + 8);
-
-	/* Stash the dram base/size for the EL1h start phase. */
-	scp_dram_base = dram_base;
-	scp_dram_size = dram_size;
-
-	log_info("LOKI FW: SCP loaded (RV55_A %d bytes, dram %d bytes)\n",
-		 rv55_size, dram_size);
-	return 0;
-}
-
-/*
- * loki_fw_start_scp - EL1h phase: the SCP SMC sequence.
- *
- * Runs at EL1h, after the EL drop, with the MMU off. Only SMCs
- * here, no partition reads, no MMU mappings. The SMCs only
- * accept EL1h; ATF rejects them from EL2. Order is the
- * hardware-proven order from the trace (SEQ 62-71): sub 2, sub 1,
- * sub 3, sub 4, sub 5, EMIMPU pair, sub 0, EMIMPU pair.
- */
-static int loki_fw_start_scp(void)
-{
-	int ret;
-
-	/* Sub 2: reserve the SCP DRAM region. Trace SEQ 62. */
-	ret = fw_smc_check(SCP_SMC_FID, 2, SCP_DRAM_BASE, SCP_DRAM_SIZE,
-			   0, "SCP sub 2");
-	if (ret)
-		return ret;
-
 	/* Sub 1: start the dram image. Trace SEQ 63. */
-	ret = fw_smc_check(SCP_SMC_FID, 1, scp_dram_base, scp_dram_size,
+	ret = fw_smc_check(SCP_SMC_FID, 1, dram_base, scp_dram_size,
 			   0, "SCP sub 1");
 	if (ret)
 		return ret;
@@ -463,6 +562,15 @@ static int loki_fw_start_scp(void)
 	if (ret)
 		return ret;
 
+	/*
+	 * Register writes at 0x107A5080, between sub 3 and sub 4.
+	 * LK 0x50F2783c onwards, after a dsb.
+	 */
+	__asm__ volatile("dsb sy" : : : "memory");
+	writel(0x11111011, SCP_REG_BASE);
+	writel(1, SCP_REG_BASE + 4);
+	writel(0, SCP_REG_BASE + 8);
+
 	/* Sub 4, sub 5. Trace SEQ 65, 66. */
 	ret = fw_smc_check(SCP_SMC_FID, 4, 0, 0, 0, "SCP sub 4");
 	if (ret)
@@ -470,6 +578,13 @@ static int loki_fw_start_scp(void)
 	ret = fw_smc_check(SCP_SMC_FID, 5, 0, 0, 0, "SCP sub 5");
 	if (ret)
 		return ret;
+
+	/*
+	 * Cache clean + invalidate, as LK does after the loader
+	 * (0x50F03824). The SCP reads DRAM directly; the copies
+	 * must be in DRAM, not only in the data cache.
+	 */
+	flush_dcache_range(SCP_DRAM_BASE, dram_end + scp_dram_size);
 
 	/* EMIMPU pair 1. Trace SEQ 67, 68. */
 	ret = fw_smc_check(EMIMPU_SMC_FID, 0, 0x600bf80, 0x100bfe0,
@@ -753,33 +868,37 @@ out_free:
  * 0x50F1CE18. Hardware-proven by the SMC trace,
  * docs/firmware-loading.md.
  */
-#define MD_MEM_BASE		0x8C000000UL	/* md_mem_usage, 512 MiB */
+#define MD_MEM_BASE		0xDC000000UL	/* md_mem_usage, 512 MiB */
 #define MD_MEM_SIZE		0x20000000UL
 #define MD_REGION_SIZE		0x2000000UL	/* 32 MiB per region */
-#define MD_SMEM_BASE		0xDC000000UL	/* AP-MD shared memory */
+#define MD_SMEM_BASE		0xDC000000UL	/* AP-MD shared memory, = md_mem_usage base */
 #define MD_CCCI_SMC_FID	0xC200040BU
 #define MD_MTCMOS_BASE		0x10006000UL
 #define MD_MTCMOS_SET_BASE	0x10006008UL
 
 /*
- * Image placement. The modem loader loads the three images at
- * md_mem_usage_base + offsets taken from the md1rom CHECK_HEADER
- * region table (LK 0x50F1CEE4/0x50F1DC98). The CHECK_HEADER was
- * not decoded. The placement here is inferred from the hardware
- * trace: the sub 3 SMCs register 32 MiB regions at 0x8E000000,
- * 0x90000000, 0x92000000, ... (indices 0-7, then 4-7 again), and
- * each load image fits inside one 32 MiB region (md1rom 20.8 MiB,
- * md1dsp 6.8 MiB, md1drdi 0.5 MiB). The three images go at the
- * first three region bases: md1rom at 0x8E000000, md1dsp at
- * 0x90000000, md1drdi at 0x92000000. The sub 0xC arg 0x8E810000
- * lands inside md1rom at that placement, which supports it. This
- * is the best-supported reading, but it is NOT proven from the
- * CHECK_HEADER. If the modem does not come up, the placement is
- * the first suspect.
+ * Image placement, proven by the stock LK boot log
+ * (pl_lk_0_dqi0.txt) and the disassembly of
+ * load_soc_modem_image_only / load_image_by_name. Stock LK
+ * loads the images into md_mem_usage at 0xDC000000:
+ *   md1rom  at 0xDC000000 (offset 0x00000000), 20,868,176 B
+ *   md1drdi at 0xE1400000 (offset 0x05400000), 501,088 B
+ *   md1dsp  at 0xE3200000 (offset 0x07200000), 6,832,412 B
+ * The offsets come from the md1rom CHECK_HEADER region table.
+ * The final mblock list confirms md_mem_usage fragments at
+ * 0xDC000000 (0x13F0000), 0xDDC00000, 0xDE800000, 0xE3200000
+ * (0xE00000).
+ *
+ * The old placement (md1rom 0x8E000000, md1dsp 0x90000000,
+ * md1drdi 0x92000000) was wrong. Those three addresses are
+ * the CCCI shared-memory regions (ap_md_nc_smem 0x8E000000,
+ * ap_md_c_smem 0x8C000000), registered via sub 3, not image
+ * locations. The sub 3 region table below is unchanged: it
+ * registers those shared-memory regions, and it is correct.
  */
-#define MD_MD1ROM_ADDR		0x8E000000UL
-#define MD_MD1DSP_ADDR		0x90000000UL
-#define MD_MD1DRDI_ADDR	0x92000000UL
+#define MD_MD1ROM_ADDR		0xDC000000UL
+#define MD_MD1DSP_ADDR		0xE3200000UL
+#define MD_MD1DRDI_ADDR	0xE1400000UL
 
 /* Sub 3 region table, exact args from the trace, SEQ 75-86. */
 static const struct {
@@ -978,11 +1097,21 @@ static const struct {
 /*
  * loki_fw_load_all - EL2 phase: load all stock firmware images.
  *
- * Loads the images from their partitions into DRAM, copies them
- * to SRAM where needed, and does the register pokes (SCP info
- * words and 0x107A5080 writes, DPM SRAM power-up and start, modem
- * MTCMOS). No SMCs here. The SMCs only accept EL1h, so they run
- * in loki_fw_start, after the EL drop.
+ * Reads the images from their partitions into DRAM or heap
+ * staging, and does the register pokes that do not touch the
+ * SCP (DPM SRAM power-up and start, modem MTCMOS). No SMCs
+ * here. The SMCs only accept EL1h, so they run in loki_fw_start,
+ * after the EL drop.
+ *
+ * SCP is staged, not loaded, here: the images go to heap
+ * staging buffers, and the SCP DRAM, SRAM, and registers are
+ * not touched. Stock LK issues sub 2 on the pristine region,
+ * and ATF returns -1 if the region already holds data. The
+ * copies and the rest of the SCP sequence run in
+ * loki_fw_start_scp, after sub 2. SPM and the modem are loaded
+ * directly to their DRAM regions here, as stock LK does (stock
+ * copies them there before their SMCs, so the images are in
+ * DRAM when the SMCs run).
  *
  * Stock LK order (io_task_start): SCP, SPM, DPM, modem. The
  * consys carveouts are DT fixup and run later, in ft_board_setup,
@@ -1018,15 +1147,20 @@ int loki_fw_load_all(const char *slot)
 }
 
 /*
- * loki_fw_start - EL1h phase: issue all the firmware SMCs.
+ * loki_fw_start - EL1h phase: start all the firmware.
  *
  * Runs at EL1h, after the EL drop, with the MMU off, from the
- * EL1 trampoline. Only SMCs here, no partition reads, no MMU
- * mappings. The SMCs only accept EL1h; ATF rejects them from
- * EL2. Order is the hardware-proven order from the trace: SCP
- * (SEQ 62-71), SPM (SEQ 72), modem (SEQ 73-111), late EMIMPU
+ * EL1 trampoline. The SMCs only accept EL1h; ATF rejects them
+ * from EL2. Order is the hardware-proven order from the trace:
+ * SCP (SEQ 62-71), SPM (SEQ 72), modem (SEQ 73-111), late EMIMPU
  * (SEQ 132-137). The loads must have finished first, in
  * loki_fw_load_all, before the kernel boots.
+ *
+ * SCP does more than SMCs here: sub 2 runs first on the
+ * pristine region, then the staged images are copied to DRAM
+ * and SRAM, then the rest of the sequence (sub 1, 3, 4, 5,
+ * sub 0). See loki_fw_start_scp. SPM and the modem only issue
+ * SMCs here; their images are already in DRAM.
  *
  * Returns 0 or a negative errno. Fails loudly on the first
  * error. The trampoline cannot return to EL2, so on failure it
