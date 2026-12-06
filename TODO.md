@@ -81,19 +81,6 @@ booted at EL1, so it cannot load the firmware either. The
 old boot_android_normal call is removed. Image SHA
 e3a28846d54b3957fd6c3502b22a8b31b2b4020285a999975f076a44f9f07941.
 
-EL2 experiment 2026-12-06: the user tested the EL fix and
-SCP sub 2 returned -1, so the EL drop may be broken or the
-SMCs may fail for another reason. This experiment issues
-the SMCs from EL2 instead, in do_bootm_linux, after the
-load phase and before the EL drop (loki_fw_boot_start).
-The EL1 trampoline is removed. If the SMCs fail from EL2,
-the boot aborts with LOKI FW: log lines, and the
-trampoline can be restored from git history (the commit
-that added it is 3eb3b9b0131; the EL2 switch is
-67f4e871038). Whether the SMCs actually work from EL2 is
-unproven and can only be proven on hardware. Image SHA:
-read it from the build, not from this TODO.
-
 Implemented:
 - Shared loader helper: replicates LK `0x50F5BAAC`
   (partition resolve, 512-byte header, container magic
