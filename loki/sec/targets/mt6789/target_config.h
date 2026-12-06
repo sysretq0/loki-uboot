@@ -49,6 +49,18 @@
 #define LOKI_EL3_BL31_PATCH_SIP_ENTRY		0x140043e0
 #define LOKI_EL3_BL31_PATCH_SIP_CALL		0x940071c2
 
+/* Trace on boot: enable SMC tracing from the first SIP call,
+ * before U-Boot runs. When set, the hook's init code sets
+ * trace_enabled=1 in the EL3 state, and the log function maps
+ * the ring lazily on the first SMC that needs logging. This
+ * proves the hook works independently of U-Boot: the early
+ * SMCs (from LK, from BL31, from firmware loading) are logged
+ * to the ring, and U-Boot can read the ring with `sec ring`
+ * without having to enable tracing first. Set to 0 to require
+ * an explicit `sec trace on` (the default in old Loki).
+ * Comment this out or set to 0 to disable. */
+#define LOKI_EL3_TRACE_ON_BOOT		1
+
 /* SMC trace ring: 512 KiB at 0xBFF40000. PROVISIONAL, see header comment.
  * Early ring: 64 KiB at ring base. Continuous ring: 448 KiB at base + 64 KiB.
  * Ends at 0xBFFC0000, before the ATF log at 0xC0000000. No overlap.

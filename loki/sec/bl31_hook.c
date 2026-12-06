@@ -101,6 +101,50 @@ static void init_ring_hdr(volatile struct loki_smc_ring_hdr *hdr, u32 capacity)
 	hdr->magic = LOKI_EL3_RING_MAGIC;
 }
 
+/*
+ * loki_el3_ring_ensure_mapped - map the SMC ring and init its headers.
+ *
+ * Maps the whole 512 KiB ring into BL31 and initialises the early
+ * and continuous ring headers (or restores the sequence numbers
+ * from existing headers). Sets ring_mapped=1 on success.
+ * Returns 0 on success, or the mmap error code on failure.
+ * Used by TRACE_CTRL and by the lazy trace-on-boot path in
+ * loki_el3_log_smc, so the code is shared, not duplicated.
+ */
+static int loki_el3_ring_ensure_mapped(struct loki_el3_state *st, u64 ring_pa)
+{
+	if (!st->ring_mapped) {
+		int mrc = el3_mmap_add(ring_pa, (u64)LOKI_EL3_RING_SIZE,
+				       LOKI_EL3_RING_MT_ATTR);
+		st->map_err = (u32)mrc;
+		if (mrc != 0 && mrc != -1)
+			return mrc;
+		st->ring_mapped = 1U;
+	}
+	volatile struct loki_smc_ring_hdr *ehdr =
+		(volatile struct loki_smc_ring_hdr *)ring_pa;
+	volatile struct loki_smc_ring_hdr *chdr =
+		(volatile struct loki_smc_ring_hdr *)(ring_pa + LOKI_EL3_CONT_OFF);
+	if (ehdr->magic != LOKI_EL3_RING_MAGIC) {
+		init_ring_hdr(ehdr, LOKI_EL3_EARLY_CAPACITY);
+		init_ring_hdr(chdr, LOKI_EL3_CONT_CAPACITY);
+		st->write_seq = 0ULL;
+		st->early_seq = 0ULL;
+		st->cont_seq = 0ULL;
+		st->early_frozen = 0U;
+	} else {
+		st->write_seq = ehdr->write_seq + chdr->write_seq;
+		st->early_seq = ehdr->write_seq;
+		st->cont_seq = chdr->write_seq;
+	}
+	ehdr->filter_mask = st->filter_mask;
+	chdr->filter_mask = st->filter_mask;
+	ehdr->flags = st->flags;
+	chdr->flags = st->flags;
+	__asm__ volatile("dmb sy" ::: "memory");
+	return 0;
+}
+
 void loki_el3_ctrl_dispatch(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags)
 {
 	struct loki_el3_state *const st = el3_state();
@@ -139,37 +183,18 @@ void loki_el3_ctrl_dispatch(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags
 		if (enable) {
 			/* Map the whole 512 KiB ring now, not lazily.
 			 * If mapping fails, tracing stays off. */
-			if (!st->ring_mapped) {
-				int mrc = el3_mmap_add(ring_pa, (u64)LOKI_EL3_RING_SIZE,
-						       LOKI_EL3_RING_MT_ATTR);
-				st->map_err = (u32)mrc;
-				if (mrc != 0 && mrc != -1) {
-					rc = mrc;
-					goto out_rc;
-				}
-				st->ring_mapped = 1U;
+			if (((u32)a3 & LOKI_EL3_FLAG_RESET_RING) && st->ring_mapped) {
+				/* Force a fresh ring: clear the magic so
+				 * the ensure function re-initialises it.
+				 * Only when already mapped; otherwise the
+				 * write would fault on unmapped memory. */
+				volatile struct loki_smc_ring_hdr *ehdr =
+					(volatile struct loki_smc_ring_hdr *)ring_pa;
+				ehdr->magic = 0U;
 			}
-			volatile struct loki_smc_ring_hdr *ehdr =
-				(volatile struct loki_smc_ring_hdr *)ring_pa;
-			volatile struct loki_smc_ring_hdr *chdr =
-				(volatile struct loki_smc_ring_hdr *)(ring_pa + LOKI_EL3_CONT_OFF);
-			if (((u32)a3 & LOKI_EL3_FLAG_RESET_RING) ||
-			    ehdr->magic != LOKI_EL3_RING_MAGIC) {
-				init_ring_hdr(ehdr, LOKI_EL3_EARLY_CAPACITY);
-				init_ring_hdr(chdr, LOKI_EL3_CONT_CAPACITY);
-				st->write_seq = 0ULL;
-				st->early_seq = 0ULL;
-				st->cont_seq = 0ULL;
-				st->early_frozen = 0U;
-			} else {
-				st->write_seq = ehdr->write_seq + chdr->write_seq;
-				st->early_seq = ehdr->write_seq;
-				st->cont_seq = chdr->write_seq;
-			}
-			ehdr->filter_mask = st->filter_mask;
-			chdr->filter_mask = st->filter_mask;
-			ehdr->flags = st->flags;
-			chdr->flags = st->flags;
+			rc = loki_el3_ring_ensure_mapped(st, ring_pa);
+			if (rc != 0)
+				goto out_rc;
 		}
 		__asm__ volatile("dmb sy" ::: "memory");
 		st->trace_enabled = enable;
@@ -214,8 +239,24 @@ out_rc:
 void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4, u64 r0, u64 r1)
 {
 	struct loki_el3_state *const st = el3_state();
-	if (!st->trace_enabled || !st->ring_mapped)
+	const u64 ring_pa = LOKI_EL3_RING_PHYS;
+
+	if (!st->trace_enabled)
 		return;
+
+	/*
+	 * Lazy ring mapping for trace-on-boot. When the hook is
+	 * configured to trace from the first SIP call (before
+	 * U-Boot runs), the assembly init sets trace_enabled=1
+	 * but the ring is not mapped yet. Map it here, on the
+	 * first SMC that needs logging. If mapping fails, drop
+	 * the SMC (do not fault). This is the same mapping the
+	 * TRACE_CTRL handler does when U-Boot enables tracing.
+	 */
+	if (!st->ring_mapped) {
+		if (loki_el3_ring_ensure_mapped(st, ring_pa) != 0)
+			return;
+	}
 
 	u32 fmask = st->filter_mask;
 	u32 fid32 = fid & 0xBFFFFFFFU;

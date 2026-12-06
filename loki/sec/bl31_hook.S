@@ -53,6 +53,14 @@ loki_el3_sip_entry:
 	stp	xzr, xzr, [x8, #48]
 	mov	w9, #1
 	str	w9, [x8, #56]
+#ifdef LOKI_EL3_TRACE_ON_BOOT
+	/* Trace on boot: enable tracing from the first SIP call,
+	 * before U-Boot runs. The ring is mapped lazily by
+	 * loki_el3_log_smc on the first SMC that needs logging.
+	 * This proves the hook works independently of U-Boot. */
+	mov	w9, #1
+	str	w9, [x8, #0]
+#endif
 	dmb	ishst
 .Lstate_ready:
 	/* Is this Loki's private FID? Mask off bit 30 (32/64-bit flag). */
@@ -99,9 +107,6 @@ loki_el3_ctrl_trampoline:
 	stp	x19, xzr, [sp, #16]
 	mov	x29, sp
 	mov	x19, x6
-	mov	x8, #-1
-	stp	x8, xzr, [x19, #0]
-	stp	xzr, xzr, [x19, #16]
 	mov	x0, x1
 	mov	x1, x2
 	mov	x2, x3
@@ -109,11 +114,14 @@ loki_el3_ctrl_trampoline:
 	mov	x4, x19
 	mov	x5, x7
 	bl	loki_el3_ctrl_dispatch
-	/* Return out[0..3] in x0..x3 (standard SMCCC). The out array at
-	 * x19 is also filled in, in case BL31 reads the return values
-	 * from the handler context instead of x0..x3. */
-	ldp	x0, x1, [x19, #0]
-	ldp	x2, x3, [x19, #16]
+	/* Return the TF-A rt_svc handle in x0, like old Loki.
+	 * The dispatch writes the SMC return values into the
+	 * handle (the cpu_context's GP registers, handle[0..3]).
+	 * BL31 restores x0..x3 from the handle after the handler
+	 * returns. If this returned out[0] (the magic) in x0
+	 * instead, BL31 would treat the magic as a context
+	 * pointer and restore garbage, so PING never answered. */
+	mov	x0, x19
 	ldp	x19, xzr, [sp, #16]
 	ldp	x29, x30, [sp], #32
 	ret
