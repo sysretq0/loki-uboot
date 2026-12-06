@@ -162,6 +162,44 @@ Can skip (LK itself does not do them):
 - Fastboot modem probe, AEE crash dumps, TEE load
   (BL2's job).
 
+### TODO (deferred 2026-12-06): call the stock LK loaders instead of reimplementing
+
+Calling the stock LK loaders (old Loki proven style)
+was tried twice and both failed on hardware. Deferred
+to focus on the EL3 hooks. Do not retry without new
+evidence.
+
+- U-Boot path (commit 350de5250ed, reverted): added
+  CONFIG_LOKI_FW_STOCK_LK. U-Boot called
+  platform_load_device_tree, app_load_scp, app_load_spm,
+  app_load_dpm, app_load_modem, consys_init by address.
+  Failed on hardware with the same fault register as
+  the earlier MMU crash. Calling LK functions from
+  U-Boot's EL2 context does not work.
+- Stub path (commit 45ef933b5bf, reverted): moved the
+  same calls into the stub (LK cave), before U-Boot
+  even loads, with a flag at physical 0x40100000 so
+  U-Boot skips its own loading. Failed on hardware:
+  after detect_key (Vol Down pressed), the phone
+  reset and BL31 restarted, then booted to a shell.
+  The stub's firmware loading crashed and triggered
+  a reset, before U-Boot loaded. No fault printed.
+  The fault, if LK recorded it, is in the ram console
+  at 0x48081000 or in expdb.
+- Open question: why do the stock LK loaders crash
+  when called from the stub at target_init, when old
+  Loki calls the same functions from its Stage-1
+  payload and it works? Possible causes: the stub
+  calls them at target_init (earlier than old Loki's
+  Stage-1), or the stub's calling convention / stack
+  differs, or platform_load_device_tree must not be
+  called twice. Needs the ram console / expdb fault
+  to answer.
+- The reimplementation (Loki's own firmware loading,
+  firmware.c) remains the default. It fails with
+  MTK_SIP_E_INVALID_PARAM (-1) on the SMCs but does
+  not crash. That -1 is a separate problem.
+
 ## Android boot panics (needs investigation, deferred 2026-12-06)
 - Boot Android panics. The kernel panics, cause unknown.
 - U-Boot log is not persistent. U-Boot logs to serial (UART) and to an
