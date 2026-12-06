@@ -222,6 +222,21 @@ static int configure_bootloader_version(struct bootflow *bflow)
 					PLAIN_VERSION, false);
 }
 
+/*
+ * Stock LK appends this exact token to the kernel command line on this
+ * board (proven by the PL/LK log: "kcmdline appended:
+ * androidboot.boot_devices=bootdevice,soc/11270000.ufshci,11270000.ufshci").
+ * first_stage_init needs it to resolve the UFS block device and create
+ * /dev/block/by-name/* before mount_all; without it Android falls back to
+ * recovery. The vendor_boot DTB /chosen/bootargs does not carry it.
+ */
+static int configure_boot_devices(struct bootflow *bflow)
+{
+	return bootflow_cmdline_set_arg(bflow, "androidboot.boot_devices",
+					"bootdevice,soc/11270000.ufshci,"
+					"11270000.ufshci", false);
+}
+
 static int android_read_bootflow(struct udevice *dev, struct bootflow *bflow)
 {
 	struct blk_desc *desc = dev_get_uclass_plat(bflow->blk);
@@ -328,6 +343,13 @@ static int android_read_bootflow(struct udevice *dev, struct bootflow *bflow)
 	 */
 	configure_serialno(bflow);
 	configure_bootloader_version(bflow);
+
+	/* Mandatory: Android first_stage_init needs this to find UFS. */
+	ret = configure_boot_devices(bflow);
+	if (ret < 0) {
+		log_debug("boot_devices %d", ret);
+		goto free_priv;
+	}
 
 	if (priv->boot_mode == ANDROID_BOOT_MODE_NORMAL && priv->slot) {
 		ret = bootflow_cmdline_set_arg(bflow, "androidboot.force_normal_boot",
