@@ -25,7 +25,14 @@
  *          write. If tracing was enabled at boot by the persistent
  *          config, the submenu shows sec ON and toggling it OFF
  *          disables tracing for this session only; the next boot
- *          turns it on again, because para is untouched.
+ *          turns it on again, because para is untouched. The menu
+ *          also keeps its own session flag (loki_fw_sec_on) for what
+ *          the user toggled sec to in this session. The bulk toggle
+ *          uses the session flags, not the live hook state, so it
+ *          works even when the hook does not answer: the sec entry
+ *          label still shows the live hook state ([ON]/[OFF]/[hook
+ *          absent]), but Select all / Clear all is decided by the
+ *          three session flags.
  *   hyp  - flips a RAM flag only. Hyp is not implemented yet, so the
  *          toggle has no effect. The entry says so.
  *   init - flips a RAM flag only. Init is not implemented yet, so the
@@ -77,10 +84,16 @@ struct loki_fw_menu {
 	int para_state;
 };
 
-/* hyp/init session state. RAM only, kept for the U-Boot session.
- * Nothing reads these yet: hyp and init are not implemented. */
+/* hyp/init/sec session state. RAM only, kept for the U-Boot session.
+ * hyp/init: nothing reads these yet, hyp and init are not implemented.
+ * sec: the menu's own intent for what the user toggled sec to in this
+ * session. Initialised from the live hook state when the submenu
+ * opens. The bulk toggle is decided by these three flags, never by
+ * the live hook state, so Select all / Clear all works even when the
+ * hook does not answer PING. */
 static int loki_fw_hyp_on;
 static int loki_fw_init_on;
+static int loki_fw_sec_on;
 
 static struct loki_fw_menu loki_fw;
 
@@ -116,8 +129,7 @@ static int loki_fw_sec_set(int on)
 
 static int loki_fw_all_on(void)
 {
-	return loki_fw_sec_state() == 1 && loki_fw_hyp_on &&
-	       loki_fw_init_on;
+	return loki_fw_sec_on && loki_fw_hyp_on && loki_fw_init_on;
 }
 
 static void loki_fw_sec_toggle(void)
@@ -129,33 +141,35 @@ static void loki_fw_sec_toggle(void)
 		printf("loki_fw: sec not built in (CONFIG_LOKI_SEC is not set)\n");
 		return;
 	}
-	if (state == -2) {
-		printf("loki_fw: hook not present, sec unavailable\n");
-		return;
-	}
-	ret = loki_fw_sec_set(!state);
+	/* Flip the session flag regardless of hook presence, so the
+	 * bulk toggle works from the state the user controls. Then
+	 * attempt the SMC; if the hook is absent it fails and the
+	 * failure is logged, but the flag stays flipped. */
+	loki_fw_sec_on = !loki_fw_sec_on;
+	ret = loki_fw_sec_set(loki_fw_sec_on);
 	if (ret)
 		printf("loki_fw: %s tracing failed: %d\n",
-		       state ? "disable" : "enable", ret);
+		       loki_fw_sec_on ? "enable" : "disable", ret);
 }
 
 static void loki_fw_bulk_toggle(void)
 {
 	int all_on = loki_fw_all_on();
-	int sec_state = loki_fw_sec_state();
 
 	if (all_on) {
 		/* Clear all. */
-		if (sec_state == 1 && loki_fw_sec_set(0) != 0)
-			printf("loki_fw: disable tracing failed\n");
+		loki_fw_sec_on = 0;
 		loki_fw_hyp_on = 0;
 		loki_fw_init_on = 0;
+		if (loki_fw_sec_set(0) != 0)
+			printf("loki_fw: disable tracing failed\n");
 	} else {
 		/* Select all. */
-		if (sec_state == 0 && loki_fw_sec_set(1) != 0)
-			printf("loki_fw: enable tracing failed\n");
+		loki_fw_sec_on = 1;
 		loki_fw_hyp_on = 1;
 		loki_fw_init_on = 1;
+		if (loki_fw_sec_set(1) != 0)
+			printf("loki_fw: enable tracing failed\n");
 	}
 }
 
@@ -371,6 +385,14 @@ static int do_loki_fw(struct cmd_tbl *cmdtp, int flag, int argc,
 	loki_fw.last_active = -1;
 	loki_fw.count = LOKI_FW_COUNT;
 	loki_fw.para_state = loki_fw_para_state();
+	/* Check the current config, then let toggles override it in
+	 * memory for this session (like old Loki: read boot_para at
+	 * open, toggles flip RAM state). Sec starts from the
+	 * persistent para config; hyp/init have no persistent config
+	 * and start off. */
+	loki_fw_sec_on = (loki_fw.para_state == 1);
+	loki_fw_hyp_on = 0;
+	loki_fw_init_on = 0;
 
 	menu = menu_create(NULL, -1, 1, loki_fw_display_statusline,
 			   loki_fw_print_entry, loki_fw_choice_entry,
