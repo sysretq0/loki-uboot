@@ -1385,13 +1385,145 @@ void *loki_fw_el1_entry(void *fdt, void *kernel_ep)
 
 /*
  * Consys carveouts and the SPM version, DT work.
+ * CONSYS_EMI_BASE uses 0x7F000000 (matches EMIMPU region 27 and LK consys_emi_reserved).
  * WIFI_EMI_BASE uses 0xBF000000 (16 MiB-aligned, matching lk_main_dtb
  * emi-alignment/emi-max-addr and EMIMPU region 18).
  */
-#define CONSYS_EMI_BASE		0x78000000UL
+#define CONSYS_EMI_BASE		0x7F000000UL
 #define WIFI_EMI_BASE		0xBF000000UL
 #define CONSYS_MMIO_SET	0x10007018UL
 #define CONSYS_MMIO_SET_BITS	0x88001000U
+
+static int fw_find_resv_by_reg(void *blob, int parent, u64 base, u64 size)
+{
+	int sub;
+
+	fdt_for_each_subnode(sub, blob, parent) {
+		int len;
+		const fdt32_t *prop = fdt_getprop(blob, sub, "reg", &len);
+		u64 b, s;
+
+		if (!prop || len < 16)
+			continue;
+		b = ((u64)fdt32_to_cpu(prop[0]) << 32) | fdt32_to_cpu(prop[1]);
+		s = ((u64)fdt32_to_cpu(prop[2]) << 32) | fdt32_to_cpu(prop[3]);
+		if (b == base && s == size)
+			return sub;
+	}
+	return -FDT_ERR_NOTFOUND;
+}
+
+static int fw_add_resv_nomap(void *blob, int parent, const char *name,
+			     u64 base, u64 size, bool is_ramoops)
+{
+	int node;
+	fdt32_t reg[4];
+
+	if (fw_find_resv_by_reg(blob, parent, base, size) >= 0)
+		return 0;
+
+	node = fdt_find_or_add_subnode(blob, parent, name);
+	if (node < 0)
+		return node;
+	reg[0] = cpu_to_fdt32((u32)(base >> 32));
+	reg[1] = cpu_to_fdt32((u32)base);
+	reg[2] = cpu_to_fdt32((u32)(size >> 32));
+	reg[3] = cpu_to_fdt32((u32)size);
+	if (fdt_setprop(blob, node, "reg", reg, sizeof(reg)) < 0)
+		return -ENOSPC;
+	fdt_setprop_empty(blob, node, "no-map");
+	if (is_ramoops) {
+		fdt_setprop_string(blob, node, "compatible", "ramoops");
+		fdt_setprop_u32(blob, node, "record-size", 0x1000);
+		fdt_setprop_u32(blob, node, "console-size", 0x40000);
+		fdt_setprop_u32(blob, node, "ftrace-size", 0x1000);
+		fdt_setprop_u32(blob, node, "pmsg-size", 0x10000);
+		fdt_setprop_u32(blob, node, "ecc-size", 0);
+	}
+	return 0;
+}
+
+/*
+ * Stock Android vendor_boot_b omits /reserved-memory carveouts and ships a 1 GiB
+ * /memory placeholder (relying on LK mblock fixups). Populate the missing
+ * stock carveouts and expand /memory to 8 GiB when TEE (0x70000000) is absent.
+ */
+static int fw_fixup_stock_mem_and_resv(void *blob)
+{
+	static const struct {
+		const char *name;
+		u64 base;
+		u64 size;
+	} mtk_resv[] = {
+		{ "memory@48080000", 0x48080000ULL, 0x10000ULL },
+		{ "ramoops@48090000", 0x48090000ULL, 0xe0000ULL },
+		{ "memory@48170000", 0x48170000ULL, 0x10000ULL },
+		{ "memory@48200000", 0x48200000ULL, 0x200000ULL },
+		{ "memory@48401000", 0x48401000ULL, 0x1000ULL },
+		{ "memory@50700000", 0x50700000ULL, 0x800000ULL },
+		{ "memory@70000000", 0x70000000ULL, 0x6c00000ULL },
+		{ "memory@7f000000", 0x7f000000ULL, 0x500000ULL },
+		{ "memory@7f600000", 0x7f600000ULL, 0x800000ULL },
+		{ "memory@7feb0000", 0x7feb0000ULL, 0x100000ULL },
+		{ "memory@7ffbf000", 0x7ffbf000ULL, 0x40000ULL },
+		{ "memory@7ffff000", 0x7ffff000ULL, 0x1000ULL },
+		{ "memory@8c000000", 0x8c000000ULL, 0x16a0000ULL },
+		{ "memory@8e000000", 0x8e000000ULL, 0xe10000ULL },
+		{ "memory@8f000000", 0x8f000000ULL, 0x7a0000ULL },
+		{ "memory@9fd60000", 0x9fd60000ULL, 0x110000ULL },
+		{ "memory@9fe70000", 0x9fe70000ULL, 0x180000ULL },
+		{ "memory@bf7f0000", 0xbf7f0000ULL, 0x10000ULL },
+		{ "memory@bf800000", 0xbf800000ULL, 0x600000ULL },
+		{ "memory@bfe00000", 0xbfe00000ULL, 0x200000ULL },
+		{ "memory@d0000000", 0xd0000000ULL, 0x200000ULL },
+		{ "memory@d0200000", 0xd0200000ULL, 0x200000ULL },
+		{ "memory@dc000000", 0xdc000000ULL, 0x13f0000ULL },
+		{ "memory@ddc00000", 0xddc00000ULL, 0x430000ULL },
+		{ "memory@de800000", 0xde800000ULL, 0x2c40000ULL },
+		{ "memory@e3200000", 0xe3200000ULL, 0xe00000ULL },
+		{ "memory@fd000000", 0xfd000000ULL, 0x100000ULL },
+		{ "memory@fe007000", 0xfe007000ULL, 0x1ff8000ULL },
+		{ "memory@13ffff000", 0x13ffff000ULL, 0x1000ULL },
+		{ "memory@23ffff000", 0x23ffff000ULL, 0x1000ULL },
+	};
+	int parent, mem, len;
+	unsigned int i;
+
+	parent = fdt_find_or_add_subnode(blob, 0, "reserved-memory");
+	if (parent < 0)
+		return parent;
+	if (fw_find_resv_by_reg(blob, parent, 0x70000000ULL, 0x6c00000ULL) >= 0)
+		return 0;
+
+	fdt_setprop_u32(blob, parent, "#address-cells", 2);
+	fdt_setprop_u32(blob, parent, "#size-cells", 2);
+	fdt_setprop_empty(blob, parent, "ranges");
+
+	for (i = 0; i < ARRAY_SIZE(mtk_resv); i++) {
+		int ret = fw_add_resv_nomap(blob, parent, mtk_resv[i].name,
+					    mtk_resv[i].base, mtk_resv[i].size,
+					    mtk_resv[i].base == 0x48090000ULL);
+		if (ret < 0)
+			return ret;
+	}
+
+	mem = fdt_node_offset_by_prop_value(blob, -1, "device_type", "memory", 7);
+	if (mem >= 0) {
+		const fdt32_t *reg = fdt_getprop(blob, mem, "reg", &len);
+
+		if (reg && len == 16 && fdt32_to_cpu(reg[2]) == 0 &&
+		    fdt32_to_cpu(reg[3]) <= 0x40000000U) {
+			fdt32_t full_reg[4] = {
+				cpu_to_fdt32(0), cpu_to_fdt32(0x40000000U),
+				cpu_to_fdt32(2), cpu_to_fdt32(0),
+			};
+
+			fdt_setprop(blob, mem, "reg", full_reg, sizeof(full_reg));
+		}
+	}
+
+	return 0;
+}
 
 static int fw_consys_carveout(void *blob, const char *path,
 			      const char *fallback, const char *resv_name,
@@ -1432,8 +1564,8 @@ static int fw_consys_carveout(void *blob, const char *path,
 	if (fdt_setprop_u32(blob, node, "emi-addr", (u32)base) < 0)
 		return -ENOSPC;
 
-	/* Reserved-memory node, no-map, so the kernel does not
-	 * allocate the carveout. */
+	/* Reuse an existing reserved-memory node at this base/size when present
+	 * so mainline/Android DTBs do not get duplicate carveout siblings. */
 	parent = fdt_find_or_add_subnode(blob, 0, "reserved-memory");
 	if (parent < 0)
 		return parent;
@@ -1441,16 +1573,21 @@ static int fw_consys_carveout(void *blob, const char *path,
 	fdt_setprop_u32(blob, parent, "#size-cells", 2);
 	fdt_setprop_empty(blob, parent, "ranges");
 
-	resv = fdt_find_or_add_subnode(blob, parent, resv_name);
-	if (resv < 0)
-		return resv;
-	reg[0] = cpu_to_fdt32(0);
-	reg[1] = cpu_to_fdt32((u32)base);
-	reg[2] = cpu_to_fdt32(0);
-	reg[3] = cpu_to_fdt32(size);
-	if (fdt_setprop(blob, resv, "reg", reg, sizeof(reg)) < 0)
-		return -ENOSPC;
-	fdt_setprop_empty(blob, resv, "no-map");
+	resv = fw_find_resv_by_reg(blob, parent, base, size);
+	if (resv < 0) {
+		resv = fdt_find_or_add_subnode(blob, parent, resv_name);
+		if (resv < 0)
+			return resv;
+		reg[0] = cpu_to_fdt32(0);
+		reg[1] = cpu_to_fdt32((u32)base);
+		reg[2] = cpu_to_fdt32(0);
+		reg[3] = cpu_to_fdt32(size);
+		if (fdt_setprop(blob, resv, "reg", reg, sizeof(reg)) < 0)
+			return -ENOSPC;
+		fdt_setprop_empty(blob, resv, "no-map");
+	}
+	if (is_wifi && !fdt_getprop(blob, resv, "compatible", NULL))
+		fdt_setprop_string(blob, resv, "compatible", "shared-dma-pool");
 
 	/*
 	 * The WiFi carveout is a shared DMA pool. LK pre-allocates
@@ -1511,6 +1648,10 @@ int loki_fw_dt_setup(void *blob)
 
 	if (!spm_version_valid)
 		fw_spm_read_version_only(env_get("android_slot"));
+
+	ret = fw_fixup_stock_mem_and_resv(blob);
+	if (ret)
+		return ret;
 
 	ret = fw_spm_version_dt(blob);
 	if (ret)

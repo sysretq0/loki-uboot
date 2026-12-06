@@ -628,22 +628,30 @@ static int boot_android_normal(struct bootflow *bflow)
 	 */
 	ret = read_slotted_partition(desc, "boot", priv->slot, priv->boot_img_size,
 				     loadaddr, &priv->boot_part_size);
-	if (ret < 0)
+	if (ret < 0) {
+		loki_expdb_printf("ANDROID: read boot_%s failed: %d\n",
+				  priv->slot ? priv->slot : "", ret);
 		return log_msg_ret("read boot", ret);
+	}
 	priv->boot_addr = loadaddr;
 
 	if (priv->header_version >= 3) {
 		ret = read_slotted_partition(desc, "vendor_boot", priv->slot,
 					     priv->vendor_boot_img_size, vloadaddr,
 					     &priv->vendor_boot_part_size);
-		if (ret < 0)
+		if (ret < 0) {
+			loki_expdb_printf("ANDROID: read vendor_boot_%s failed: %d\n",
+					  priv->slot ? priv->slot : "", ret);
 			return log_msg_ret("read vendor_boot", ret);
+		}
 		priv->vendor_boot_addr = vloadaddr;
 	}
 
 	ret = run_avb_verification(bflow);
-	if (ret < 0)
+	if (ret < 0) {
+		loki_expdb_printf("ANDROID: avb failed: %d\n", ret);
 		return log_msg_ret("avb", ret);
+	}
 
 	/* Read slot once more to decrement counter from BCB */
 	ret = android_read_slot_from_bcb(bflow, true);
@@ -730,6 +738,9 @@ static int boot_android_normal(struct bootflow *bflow)
 	 * cannot run here at EL2. The consys carveouts are DT
 	 * fixup and run later, in ft_board_setup.
 	 */
+
+	loki_expdb_printf("ANDROID: starting bootm slot=%s ver=%u\n",
+			  priv->slot ? priv->slot : "-", priv->header_version);
 
 	if (priv->slot)
 		free(priv->slot);

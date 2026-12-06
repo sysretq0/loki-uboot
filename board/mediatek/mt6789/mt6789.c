@@ -4,6 +4,7 @@
  */
 
 #include <dm.h>
+#include <env.h>
 #include <fastboot.h>
 #include <fdt_support.h>
 #include <init.h>
@@ -109,6 +110,24 @@ int board_fix_fdt(void *rw_fdt_blob)
  * Only when CONFIG_LOKI_SEC is set. Without sec there is no ring,
  * so there is nothing to reserve.
  */
+const char *board_fdt_chosen_bootargs(const struct fdt_property *fdt_ba)
+{
+	static char merged_bootargs[2048];
+	const char *env_ba = env_get("bootargs");
+	const char *dtb_ba = (fdt_ba && fdt32_to_cpu(fdt_ba->len) > 0) ?
+			     fdt_ba->data : NULL;
+
+	if (!dtb_ba || !*dtb_ba)
+		return env_ba;
+	if (!env_ba || !*env_ba) {
+		snprintf(merged_bootargs, sizeof(merged_bootargs), "%s", dtb_ba);
+		return merged_bootargs;
+	}
+	snprintf(merged_bootargs, sizeof(merged_bootargs), "%s %s", dtb_ba,
+		 env_ba);
+	return merged_bootargs;
+}
+
 int ft_board_setup(void *blob, struct bd_info *bd)
 {
 	int ret;
