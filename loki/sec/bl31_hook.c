@@ -172,13 +172,16 @@ void loki_el3_ctrl_dispatch(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags
 	int rc;
 
 	if (c == LOKI_EL3_CMD_PING) {
+		/* Stage-1 only needs the magic to prove the hook is alive;
+		 * full PING info comes from Stage-2 once it is loaded. */
 		out[0] = (u64)LOKI_EL3_MAGIC;
-		out[1] = (u64)LOKI_EL3_ABI_VERSION;
 		return;
 	}
 
 	if (c == LOKI_EL3_CMD_STAGE_COPY || c == LOKI_EL3_CMD_EXT_LOAD) {
-		if (is_kernel_booted()) {
+		/* early_frozen closes at MTK_SIP_KERNEL_BOOT; these commands are
+		 * LK/U-Boot-only, like old Loki's c < 10 pre-OS gate. */
+		if (st->early_frozen) {
 			rc = -4;
 			goto out_rc;
 		}
@@ -190,8 +193,8 @@ void loki_el3_ctrl_dispatch(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags
 				goto out_rc;
 			}
 			u64 msz = (a3 + 0xFFFULL) & ~0xFFFULL;
-			u32 dst_attr = (LOKI_EL3_RING_MT_ATTR & ~0x10U) |
-				       ((u32)(a1 >> 27) & 0x10U);
+			/* Stage-2 lives in secure DRAM (<2 GiB): strip MT_NS. */
+			u32 dst_attr = LOKI_EL3_RING_MT_ATTR & ~0x10U;
 			int r1 = el3_mmap_add(a2, msz, LOKI_EL3_RING_MT_ATTR);
 			rc = r1;
 			if (r1 == 0 || r1 == -1) {

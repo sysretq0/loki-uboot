@@ -58,9 +58,10 @@
 /* Noisy runtime SiP FIDs suppressed once the early ring is frozen. These
  * are high-volume kernel-side polling/control calls; the early boot
  * sequence is already complete and captured before the gate closes. */
-#define LOKI_EL3_FID_KERNEL_UFS32		0xC2000276U
-#define LOKI_EL3_FID_VCORE32			0xC2000506U
-#define LOKI_EL3_FID_SCP_DVFS32		0xC2000232U
+/* Compare against fid32 = fid & 0xBFFFFFFF (bit 30 cleared). */
+#define LOKI_EL3_FID_KERNEL_UFS32	0x82000276U
+#define LOKI_EL3_FID_VCORE32		0x82000506U
+#define LOKI_EL3_FID_SCP_DVFS32		0x82000232U
 
 /* Noisy SoC-specific SiP FIDs filtered by LOKI_TRACE_FILTER_* */
 #define LOKI_EL3_FID_LPM64			0xC2000507U
