@@ -314,10 +314,13 @@ Stage-2 is also the hot-path filter callback (function pointer in
 the extension header at +0x10). It applies the filter mask, then
 after `early_frozen` coalesces the noisy target FIDs by `(fid, a1)`:
 first call logged normally, repeats dropped and counted, synthetic
-summary records written to the continuous ring on key changes and
-every 32 repeats. Stage-2 writes attachment metadata into the ring
-header `reserved[]` bytes so userspace can report attach/no-reset
-without issuing SMCs.
+summary records written to the continuous ring at every doubling of
+the call count (2, 4, 8, ...). Stage-2 writes attachment metadata into
+the ring header `reserved[]` bytes so userspace can report attach /
+no-reset without issuing SMCs. The stock-LK stub reads the persistent
+`para` filter mask (validated LKE3 + CRC32) and passes it to
+`TRACE_CTRL`, so Android `loki sec config filter <mask>` takes effect
+on normal boot without U-Boot.
 
 ### What is NOT implemented now
 

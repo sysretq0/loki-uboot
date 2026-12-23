@@ -94,9 +94,12 @@ static int loki_stub_load_el3_ext(void)
 	if (r != 0)
 		return (int)r;
 
-	/* Attach to the existing ring; do not reset early records. */
+	/* Attach to the existing ring; do not reset early records.
+	 * Apply the persistent `para` filter mask when present so Android
+	 * settings take effect in normal stock-LK boot without U-Boot. */
+	uint32_t filter_mask = loki_stub_read_filter_mask();
 	r = loki_sip_cmd(LOKI_EL3_CMD_TRACE_CTRL, 1,
-			 LOKI_EL3_FILTER_DEFAULT, LOKI_EL3_FLAG_ALLOW_OS_CTRL);
+			 filter_mask, LOKI_EL3_FLAG_ALLOW_OS_CTRL);
 	return (int)r;
 }
 

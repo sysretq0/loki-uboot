@@ -271,3 +271,44 @@ int loki_stub_load_sec(uint8_t *dst, uint32_t max_sz,
 	return loki_stub_load_subpart("loki_sec", dst, max_sz, out_payload_sz, out_crc);
 }
 
+/* Read the persistent sec filter mask from the `para` partition.
+ * The 24-byte config (little-endian LKE3) lives at offset 0; CRC32
+ * covers the first 20 bytes. Invalid/missing/disabled config falls
+ * back to LOKI_EL3_FILTER_DEFAULT so normal boot keeps the default
+ * noise filter without requiring U-Boot. */
+#define LOKI_SEC_CFG_MAGIC	0x33454B4CU
+#define LOKI_SEC_CFG_VERSION	1U
+
+struct loki_sec_cfg {
+	uint32_t magic;
+	uint32_t version;
+	uint32_t enabled;
+	uint32_t filter_mask;
+	uint32_t flags;
+	uint32_t crc32;
+};
+
+_Static_assert(sizeof(struct loki_sec_cfg) == 24, "loki_sec_cfg must be 24 bytes");
+
+uint32_t loki_stub_read_filter_mask(void)
+{
+	lk_bio_open_fn fn_open = (lk_bio_open_fn)LOKI_LK_BIO_OPEN_BY_LABEL;
+	lk_bio_read_fn fn_read = (lk_bio_read_fn)LOKI_LK_BIO_READ;
+	lk_bio_close_fn fn_close = (lk_bio_close_fn)LOKI_LK_BIO_CLOSE;
+	struct loki_sec_cfg cfg;
+	void *dev = fn_open("para");
+	if (!dev)
+		return LOKI_EL3_FILTER_DEFAULT;
+	long rd = fn_read(dev, &cfg, 0, sizeof(cfg));
+	fn_close(dev);
+	if (rd != (long)sizeof(cfg))
+		return LOKI_EL3_FILTER_DEFAULT;
+	if (cfg.magic != LOKI_SEC_CFG_MAGIC ||
+	    cfg.version != LOKI_SEC_CFG_VERSION ||
+	    !cfg.enabled)
+		return LOKI_EL3_FILTER_DEFAULT;
+	if (stub_crc32((const uint8_t *)&cfg, 20U) != cfg.crc32)
+		return LOKI_EL3_FILTER_DEFAULT;
+	return cfg.filter_mask;
+}
+

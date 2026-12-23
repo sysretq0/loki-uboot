@@ -19,8 +19,6 @@
 
 #define LOKI_EL3_INT_FLAG_DATA_MAPPED	(1U << 16)
 
-static int g_filter_last;
-
 extern char _bss_start[];
 extern char _bss_end[];
 
@@ -55,7 +53,6 @@ static int ensure_ext_data_mapped(struct loki_el3_state *st)
 	if (bss_len > (u64)LOKI_EL3_EXT_DATA_SIZE)
 		bss_len = (u64)LOKI_EL3_EXT_DATA_SIZE;
 	zero_bytes((volatile void *)_bss_start, (u32)bss_len);
-	g_filter_last = -1;
 	__asm__ volatile("dsb sy" ::: "memory");
 	st->flags |= LOKI_EL3_INT_FLAG_DATA_MAPPED;
 	__asm__ volatile("dmb sy" ::: "memory");
@@ -65,7 +62,6 @@ static int ensure_ext_data_mapped(struct loki_el3_state *st)
 /* ---- Stage-2 hot-path filter and coalescing table ---------------- */
 
 #define EXT_FILTER_TABLE_SIZE	128U
-#define EXT_COALESCE_EVERY	32U
 
 struct ext_filter_entry {
 	u32 fid;		/* masked fid32 key */
@@ -168,7 +164,6 @@ static void ext_filter_reset(void)
 {
 	ext_filter_lock();
 	zero_bytes(g_filter, sizeof(g_filter));
-	g_filter_last = -1;
 	ext_filter_unlock();
 }
 
@@ -224,8 +219,8 @@ static int ext_filter_base_drop(u32 fid32, u32 fmask)
  * Called by Stage-1 before writing a ring record. Returns 1 to drop the
  * record, 0 to pass it through. After the early ring freezes, target FIDs
  * are coalesced by (fid32, a1): the first call is logged normally, repeats
- * are counted, and a synthetic summary record is written into the
- * continuous ring on key changes and every EXT_COALESCE_EVERY repeats.
+ * are counted, and synthetic summaries are written into the continuous
+ * ring at every doubling of the call count (2, 4, 8, ...).
  */
 u32 loki_el3_ext_filter(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4)
 {
@@ -243,20 +238,8 @@ u32 loki_el3_ext_filter(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4)
 	if (!st->early_frozen)
 		return 0U;
 
-	if (!ext_filter_is_target(fid32)) {
-		if (g_filter_last >= 0) {
-			ext_filter_lock();
-			struct ext_filter_entry *prev = &g_filter[g_filter_last];
-			if (prev->pending != 0ULL) {
-				ext_write_synthetic(prev->raw_fid, prev->a1,
-						    prev->pending, prev->total);
-				prev->pending = 0ULL;
-			}
-			g_filter_last = -1;
-			ext_filter_unlock();
-		}
+	if (!ext_filter_is_target(fid32))
 		return 0U;
-	}
 
 	ext_filter_lock();
 	int idx = -1;
@@ -286,15 +269,6 @@ u32 loki_el3_ext_filter(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4)
 		}
 	}
 
-	if (g_filter_last >= 0 && g_filter_last != idx) {
-		struct ext_filter_entry *prev = &g_filter[g_filter_last];
-		if (prev->pending != 0ULL) {
-			ext_write_synthetic(prev->raw_fid, prev->a1,
-					    prev->pending, prev->total);
-			prev->pending = 0ULL;
-		}
-	}
-	g_filter_last = idx;
 	struct ext_filter_entry *e = &g_filter[idx];
 	e->total++;
 	if (e->total == 1ULL) {
@@ -302,7 +276,7 @@ u32 loki_el3_ext_filter(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4)
 		return 0U;	/* log first occurrence */
 	}
 	e->pending++;
-	if (e->pending >= (u64)EXT_COALESCE_EVERY) {
+	if ((e->total & (e->total - 1ULL)) == 0ULL) {
 		ext_write_synthetic(e->raw_fid, e->a1, e->pending, e->total);
 		e->pending = 0ULL;
 	}

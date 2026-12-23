@@ -55,6 +55,7 @@ int loki_stub_load_loki(uint8_t *dst, uint32_t max_sz,
 			uint32_t *out_payload_sz, uint32_t *out_crc);
 int loki_stub_load_sec(uint8_t *dst, uint32_t max_sz,
 		       uint32_t *out_payload_sz, uint32_t *out_crc);
+uint32_t loki_stub_read_filter_mask(void);
 void loki_stub_chainload(uint32_t payload_sz);
 void arch_mmu_off_jump(uint64_t entry_phys, uint64_t pgtable_phys,
 		       uint64_t arg0, uint64_t arg1);
