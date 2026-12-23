@@ -102,8 +102,12 @@ if grep -q "^CONFIG_LOKI_SEC=y" "$OUT/.config" 2>/dev/null; then
 fi
 
 if [ "$SEC_ENABLED" = 1 ]; then
-    echo "== Building EL3 sec hook (CONFIG_LOKI_SEC=y) =="
-    make -C "$REPO/loki/sec" CROSS_COMPILE="$CROSS_COMPILE" BUILD_DIR="$OUT/sec" LOKI_SEC=1
+    UNIV_TAP=0
+    if grep -q "^CONFIG_LOKI_SEC_UNIV_TAP=y" "$OUT/.config" 2>/dev/null; then
+        UNIV_TAP=1
+    fi
+    echo "== Building EL3 sec hook (CONFIG_LOKI_SEC=y, UNIV_TAP=$UNIV_TAP) =="
+    make -C "$REPO/loki/sec" CROSS_COMPILE="$CROSS_COMPILE" BUILD_DIR="$OUT/sec" LOKI_SEC=1 LOKI_UNIV_TAP="$UNIV_TAP"
 else
     echo "== EL3 sec hook skipped (CONFIG_LOKI_SEC is not set) =="
 fi

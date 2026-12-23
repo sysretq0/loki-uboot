@@ -17,8 +17,9 @@
  * Output format matches the U-Boot `sec ring` command, so a
  * ring dumped here lines up with one dumped in U-Boot.
  *
- * Android has no /dev/mem. On Android, read a saved ring file
- * with --file (saved on mainline with `loki sec smc save`).
+ * Android has no /dev/mem. read_dram_region falls back to
+ * /proc/atf_log/raw_dump_all, which exposes the atf-log-reserved
+ * region containing the ring; --file still works for saved rings.
  * Userspace cannot issue SMCs, so "tracing on/off" is inferred:
  * status reads write_seq twice; if it advances, the hook is
  * logging. Hook presence means a valid ring header in DRAM.
@@ -39,9 +40,9 @@ volatile std::sig_atomic_t g_stop = 0;
 
 void on_signal(int) { g_stop = 1; }
 
-// Default filter: skip the noisy LPM and PSCI SMCs. Must match
+// Default filter: skip noisy LPM, DCM, WDT and PSCI SMCs. Must match
 // the U-Boot sec client default.
-constexpr uint32_t kFilterDefault = (1U << 0) | (1U << 3);
+constexpr uint32_t kFilterDefault = (1U << 0) | (1U << 1) | (1U << 2) | (1U << 3);
 
 enum WorldFilter { kWorldAll = 0, kWorldSecure = 1, kWorldNormal = 2 };
 
@@ -549,7 +550,7 @@ void print_sec_help() {
         "  - The ring is 512 KiB at 0xBFF40000: 64 KiB early (frozen)\n"
         "    + 448 KiB continuous (circular). Each record is 64 bytes.\n"
         "  - Sec tracing is for timing: when SMCs happen, in what order.\n"
-        "  - Android has no /dev/mem. Save the ring on mainline first\n"
+        "  - Android has no /dev/mem; uses /proc/atf_log/raw_dump_all\n"
         "    (`loki sec smc save`), copy the file to Android, then\n"
         "    `loki sec smc dump --file <PATH>`.\n");
 }

@@ -47,6 +47,17 @@ _start:
 	cmp	w3, w4
 	b.ne	.Ldone
 
+#ifdef LOKI_EL3_UNIV_SMC_TAP
+	/* Fail-closed guard #2: universal smc_handler64 dispatch blr x15. */
+	mov	x5, #(LOKI_EL3_BL31_OFF_SIP_CALL & 0xffff)
+	movk	x5, #((LOKI_EL3_BL31_OFF_SIP_CALL >> 16) & 0xffff), lsl #16
+	ldr	w3, [x1, x5]
+	mov	w4, #(LOKI_EL3_BL31_EXPECT_SIP_CALL & 0xffff)
+	movk	w4, #((LOKI_EL3_BL31_EXPECT_SIP_CALL >> 16) & 0xffff), lsl #16
+	cmp	w3, w4
+	b.ne	.Ldone
+#endif
+
 	/* Copy the hook blob into BL31's RX tail. */
 	adr	x6, bl31_hook_blob_start
 	adr	x7, bl31_hook_blob_end
@@ -74,6 +85,15 @@ _start:
 	mov	w4, #(LOKI_EL3_BL31_PATCH_SIP_ENTRY & 0xffff)
 	movk	w4, #((LOKI_EL3_BL31_PATCH_SIP_ENTRY >> 16) & 0xffff), lsl #16
 	str	w4, [x1, x2]
+
+#ifdef LOKI_EL3_UNIV_SMC_TAP
+	/* Patch universal smc_handler64 blr x15 with a BL to vector+0x04. */
+	mov	w4, #(LOKI_EL3_BL31_PATCH_SIP_CALL & 0xffff)
+	movk	w4, #((LOKI_EL3_BL31_PATCH_SIP_CALL >> 16) & 0xffff), lsl #16
+	str	w4, [x1, x5]
+	add	x9, x1, x5
+	dc	cvac, x9
+#endif
 
 	/* Clean the patched SIP entry and the hook region. */
 	add	x9, x1, x2

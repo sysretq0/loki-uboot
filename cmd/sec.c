@@ -19,14 +19,12 @@
  * only talks to it via SMCs. If the hook is not present, all
  * subcommands except status report an error.
  *
- * Two levels of gating. First, compile time: the hook, the
- * U-Boot sec client, and this command only exist when sec was
- * built in (CONFIG_LOKI_SEC=y). An image built without sec has
- * no hook and no sec command. Second, runtime: sec on/off/toggle
- * change the persistent tracing config (in the `para` partition)
- * for the NEXT boot. Tracing only runs when the config says so
- * and the hook was built in. The config cannot install a hook
- * that was not built in.
+ * Compile time gating: the hook, the U-Boot sec client, and this
+ * command only exist when sec was built in (CONFIG_LOKI_SEC=y).
+ * Tracing now starts unconditionally in EL3 at the first MTK SiP
+ * SMC after BL31 is up. sec on/off/toggle still update the
+ * persistent `para` config and the live TRACE_CTRL state for the
+ * current boot; the config does not install the hook.
  */
 #include <command.h>
 #include <errno.h>
@@ -60,13 +58,6 @@ static int sec_set_enabled(int enable)
 		       enable);
 		return CMD_RET_SUCCESS;
 	}
-	if (enable) {
-		ret = loki_sec_load_stage2();
-		if (ret) {
-			printf("sec: load Stage-2 failed: %d\n", ret);
-			return CMD_RET_FAILURE;
-		}
-	}
 	ret = enable ? loki_sec_enable(cfg.filter_mask) : loki_sec_disable();
 	if (ret) {
 		printf("sec: %s tracing failed: %d\n", enable ? "enable" : "disable", ret);
@@ -90,8 +81,6 @@ static int do_sec_status(void)
 	if (loki_sec_is_present()) {
 		ret = loki_sec_status(&status, &seq);
 		if (ret == 0) {
-			printf("  stage2 loaded: %s\n",
-			       (status & (1U << 4)) ? "yes" : "no");
 			printf("  tracing: %s\n", (status & 1U) ? "on" : "off");
 			printf("  ring mapped: %s\n", (status & 2U) ? "yes" : "no");
 			printf("  early frozen: %s\n", (status & 4U) ? "yes" : "no");
@@ -257,13 +246,6 @@ static int do_sec_ring(int n, int filter)
 		printf("sec: hook not present\n");
 		return CMD_RET_FAILURE;
 	}
-	if (!loki_sec_is_ext_loaded()) {
-		ret = loki_sec_load_stage2();
-		if (ret) {
-			printf("sec: load Stage-2 failed: %d\n", ret);
-			return CMD_RET_FAILURE;
-		}
-	}
 	/* Early ring first: all records, it holds the firmware
 	 * loading SMCs. Then the continuous ring: last n. */
 	ret = sec_dump_ring(0, LOKI_SEC_EARLY_CAPACITY, "early", -1, filter);
@@ -281,16 +263,6 @@ static int do_sec(struct cmd_tbl *cmdtp, int flag, int argc,
 
 	if (!strcmp(argv[1], "status"))
 		return do_sec_status();
-
-	if (!strcmp(argv[1], "load")) {
-		int ret = loki_sec_load_stage2();
-		if (ret) {
-			printf("sec: load Stage-2 failed: %d\n", ret);
-			return CMD_RET_FAILURE;
-		}
-		printf("sec: Stage-2 loaded\n");
-		return CMD_RET_SUCCESS;
-	}
 
 	if (!strcmp(argv[1], "on"))
 		return sec_set_enabled(1);
@@ -336,8 +308,7 @@ static int do_sec(struct cmd_tbl *cmdtp, int flag, int argc,
 
 U_BOOT_CMD(sec, 4, 1, do_sec,
 	"Loki sec (EL3) SMC tracer control",
-	"status - show hook, stage2, tracing state, persistent config\n"
-	"sec load - stage and activate Stage-2 loki_sec from lk storage\n"
+	"status - show hook, tracing state, persistent config\n"
 	"sec on - enable tracing now and persist enabled=1\n"
 	"sec off - disable tracing now and persist enabled=0\n"
 	"sec toggle - flip the persistent config, apply immediately\n"

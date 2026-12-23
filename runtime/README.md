@@ -124,7 +124,7 @@ Sec config lives in the `para` partition (GPT partition 3,
 | 0      | magic       | "LKE3" (0x33454B4C)            |
 | 4      | version     | 1                              |
 | 8      | enabled     | 0 or 1                         |
-| 12     | filter_mask | default 0x9 (skip LPM + PSCI)  |
+| 12     | filter_mask | default 0xF (skip LPM/DCM/WDT/PSCI) |
 | 16     | flags       | 0                              |
 | 20     | crc32       | IEEE CRC32 over the first 20 bytes |
 
@@ -139,19 +139,14 @@ exists. The full boot_para format is a later phase.
 
 ## Android without /dev/mem
 
-Android has no `/dev/mem`. The CLI cannot read the live ring
-on Android. The flow is:
-
-1. On mainline Linux (with `/dev/mem`), save the ring:
-   `loki sec smc save ring.bin`
-2. Copy `ring.bin` to the Android device.
-3. On Android, dump the file:
-   `loki sec smc dump --file ring.bin`
-
-`status` and `smc save` need the live ring and do not work
-on Android. `config show/on/off` work on Android: they read
-and write the `para` block device, not `/dev/mem`. `smc dump
---file` works on Android.
+Android has no `/dev/mem`. `read_dram_region` falls back to
+`/proc/atf_log/raw_dump_all`, which exposes the atf-log-reserved
+region (base `0xBFE00000`) containing the ring at `0xBFF40000`.
+So `loki sec status` and `loki sec smc dump` work on stock
+Android when that proc file is readable. The saved-file flow
+still works too: `loki sec smc save ring.bin` on mainline, then
+`loki sec smc dump --file ring.bin` on Android. `config
+show/on/off` use the `para` block device.
 
 The U-Boot `sec save` command (saving the ring from U-Boot)
 does not exist yet. When it does, it will write the ring to
@@ -167,8 +162,7 @@ flow applies.
 - `sec status` cannot tell tracing on/off directly: userspace
   cannot issue SMCs. It reads write_seq twice; if it advances,
   the hook is logging. If the ring is empty, status says so.
-- The ring base 0xBFF40000 and the 512 KiB size are
-  provisional. Whether that region is free DRAM on the phone
-  is unproven until tested on hardware.
+- The ring base 0xBFF40000 and the 512 KiB size live inside the
+  ATF-log reserved region by design (old Loki placement).
 - This fork's hook has not been confirmed on hardware. Whether
   the early ring captures the SCP, SPM, and modem SMCs is unproven.

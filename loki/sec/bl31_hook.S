@@ -28,24 +28,38 @@
 	.global _start
 _start:
 	b	loki_el3_sip_entry		/* +0x00 */
+#ifdef LOKI_EL3_UNIV_SMC_TAP
+	b	loki_el3_trace_trampoline	/* +0x04 */
+#endif
 
 	.section .text, "ax"
 
 loki_el3_sip_entry:
-	/* Init the EL3 state on first call. */
+	/* bl2_ext zeroes the 64-byte EL3 state at install time, before BL31. */
 	mov	x8, #(LOKI_EL3_BL31_STATE_ADDR & 0xffff)
 	movk	x8, #((LOKI_EL3_BL31_STATE_ADDR >> 16) & 0xffff), lsl #16
-	/* Init the EL3 state on first call (init_done lives at +60). */
-	ldr	w9, [x8, #60]
-	cbnz	w9, .Lstate_ready
-	stp	xzr, xzr, [x8, #0]
-	stp	xzr, xzr, [x8, #16]
-	stp	xzr, xzr, [x8, #32]
-	stp	xzr, xzr, [x8, #48]
-	mov	w9, #1
-	str	w9, [x8, #60]
-	dmb	ishst
-.Lstate_ready:
+#ifndef LOKI_EL3_UNIV_SMC_TAP
+	/* Auto-init the tracer once, at the first SIP call after BL31 is up. */
+	ldr	w9, [x8, #12]		/* state->flags */
+	tbnz	w9, #31, .Lauto_init_done
+	ldr	w9, [x8, #0]		/* state->trace_enabled */
+	cbnz	w9, .Lauto_init_done
+	stp	x29, x30, [sp, #-96]!
+	mov	x29, sp
+	stp	x0, x1, [sp, #16]
+	stp	x2, x3, [sp, #32]
+	stp	x4, x5, [sp, #48]
+	stp	x6, x7, [sp, #64]
+	bl	loki_el3_auto_init
+	ldp	x0, x1, [sp, #16]
+	ldp	x2, x3, [sp, #32]
+	ldp	x4, x5, [sp, #48]
+	ldp	x6, x7, [sp, #64]
+	ldp	x29, x30, [sp], #96
+	mov	x8, #(LOKI_EL3_BL31_STATE_ADDR & 0xffff)
+	movk	x8, #((LOKI_EL3_BL31_STATE_ADDR >> 16) & 0xffff), lsl #16
+.Lauto_init_done:
+#endif
 	/* Is this Loki's private FID? Mask off bit 30 (32/64-bit flag). */
 	and	w9, w0, #0xbfffffff
 	mov	w8, #(LOKI_EL3_SIP_FID32 & 0xffff)
@@ -79,16 +93,22 @@ loki_el3_sip_entry:
 	dmb	ishst
 
 .Lcheck_trace:
-	/* Trace only once Stage-2 has enabled tracing AND mapped the ring. */
+#ifdef LOKI_EL3_UNIV_SMC_TAP
+	/* Universal tap logs after the stock handler; still resume stock SIP. */
+	b	.Lcall_stock_sip
+#else
+	/* Trace only once tracing is enabled AND the ring is mapped. */
 	mov	x8, #(LOKI_EL3_BL31_STATE_ADDR & 0xffff)
 	movk	x8, #((LOKI_EL3_BL31_STATE_ADDR >> 16) & 0xffff), lsl #16
 	ldp	w9, w10, [x8]
 	cbz	w9, .Lcall_stock_sip
 	cbnz	w10, .Lwrap_trace_sip
+#endif
 .Lcall_stock_sip:
 	.word	LOKI_EL3_BL31_EXPECT_SIP_ENTRY
 	b	loki_bl31_sip_handler_resume
 
+#ifndef LOKI_EL3_UNIV_SMC_TAP
 .Lwrap_trace_sip:
 	stp	x29, x30, [sp, #-80]!
 	mov	x29, sp
@@ -111,6 +131,7 @@ loki_el3_sip_entry:
 	ldp	x19, x20, [sp, #16]
 	ldp	x29, x30, [sp], #80
 	ret
+#endif
 
 loki_el3_ctrl_trampoline:
 	stp	x29, x30, [sp, #-32]!
@@ -135,6 +156,90 @@ loki_el3_ctrl_trampoline:
 	ldp	x19, xzr, [sp, #16]
 	ldp	x29, x30, [sp], #32
 	ret
+
+#ifdef LOKI_EL3_UNIV_SMC_TAP
+/*
+ * Replaces universal smc_handler64 `blr x15` dispatch. Captures Normal-World
+ * and Secure-World/Trusted-OS SMCs: MediaTek SiP, Trustonic/tbase, PSCI, Arch.
+ * Entry: w0=fid, x1..x4 args, x5=cookie, x6=handle, x7=flags (bit0=NS),
+ * x15=stock handler. Auto-init the ring on the first universal SMC.
+ */
+loki_el3_trace_trampoline:
+	mov	x9, #(LOKI_EL3_BL31_STATE_ADDR & 0xffff)
+	movk	x9, #((LOKI_EL3_BL31_STATE_ADDR >> 16) & 0xffff), lsl #16
+	ldr	w10, [x9, #12]
+	tbnz	w10, #31, .Luniv_auto_done
+	ldr	w10, [x9]
+	cbnz	w10, .Luniv_auto_done
+	stp	x29, x30, [sp, #-112]!
+	mov	x29, sp
+	stp	x0, x1, [sp, #16]
+	stp	x2, x3, [sp, #32]
+	stp	x4, x5, [sp, #48]
+	stp	x6, x7, [sp, #64]
+	str	x15, [sp, #80]
+	bl	loki_el3_auto_init
+	ldr	x15, [sp, #80]
+	ldp	x6, x7, [sp, #64]
+	ldp	x4, x5, [sp, #48]
+	ldp	x2, x3, [sp, #32]
+	ldp	x0, x1, [sp, #16]
+	ldp	x29, x30, [sp], #112
+	mov	x9, #(LOKI_EL3_BL31_STATE_ADDR & 0xffff)
+	movk	x9, #((LOKI_EL3_BL31_STATE_ADDR >> 16) & 0xffff), lsl #16
+.Luniv_auto_done:
+	ldr	w10, [x9]
+	cbz	w10, .Luniv_tail
+	/* Never self-log Loki's internal control FID. */
+	and	w9, w0, #0xbfffffff
+	mov	w10, #(LOKI_EL3_SIP_FID32 & 0xffff)
+	movk	w10, #((LOKI_EL3_SIP_FID32 >> 16) & 0xffff), lsl #16
+	cmp	w9, w10
+	b.eq	.Luniv_tail
+	/* Secure-world Trusted-OS calls may longjmp; log those pre-call. */
+	tbnz	w7, #0, .Luniv_post
+	tbz	w0, #31, .Luniv_pre
+	ubfx	w9, w0, #24, #6
+	cmp	w9, #50
+	b.lo	.Luniv_post
+.Luniv_pre:
+	stp	x29, x30, [sp, #-96]!
+	stp	x0, x1, [sp, #16]
+	stp	x2, x3, [sp, #32]
+	stp	x4, x5, [sp, #48]
+	stp	x6, x7, [sp, #64]
+	str	x15, [sp, #80]
+	mov	x5, xzr
+	mov	x6, xzr
+	orr	x7, x7, #0x100
+	bl	loki_el3_log_smc_ex
+	ldr	x15, [sp, #80]
+	ldp	x6, x7, [sp, #64]
+	ldp	x4, x5, [sp, #48]
+	ldp	x2, x3, [sp, #32]
+	ldp	x0, x1, [sp, #16]
+	ldp	x29, x30, [sp], #96
+.Luniv_tail:
+	br	x15
+.Luniv_post:
+	stp	x29, x30, [sp, #-80]!
+	stp	x19, x0, [sp, #16]
+	stp	x1, x2, [sp, #32]
+	stp	x3, x4, [sp, #48]
+	stp	x6, x7, [sp, #64]
+	blr	x15
+	mov	x19, x0
+	ldp	x9, x7, [sp, #64]
+	ldp	x5, x6, [x9, #0]
+	ldr	x0, [sp, #24]
+	ldp	x1, x2, [sp, #32]
+	ldp	x3, x4, [sp, #48]
+	bl	loki_el3_log_smc_ex
+	mov	x0, x19
+	ldr	x19, [sp, #16]
+	ldp	x29, x30, [sp], #80
+	ret
+#endif
 
 	.global loki_atomic_inc_u64
 loki_atomic_inc_u64:

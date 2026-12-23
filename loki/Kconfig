@@ -96,4 +96,16 @@ config LOKI_SEC
 	  loading debuggable. Set it to n to build an image
 	  without sec.
 
+config LOKI_SEC_UNIV_TAP
+	bool "Loki sec — global (universal) SMC tap debug mode"
+	default n
+	depends on LOKI_SEC
+	help
+	  Patch BL31's universal smc_handler64 `blr x15` dispatch
+	  instead of only the MediaTek SiP entry. Captures all SMC
+	  services: Normal-World and Secure-World/Trusted-OS calls,
+	  PSCI, ARM Arch, and MediaTek SiP. Intended as a temporary
+	  debug build for ATF/secure-world bring-up; heavier and
+	  noisier than the default SiP-only tap.
+
 endmenu

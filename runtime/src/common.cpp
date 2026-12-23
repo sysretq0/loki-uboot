@@ -5,8 +5,8 @@
  * CRC32, integer parsing, file I/O, /dev/mem reads, and `para`
  * partition lookup. Adapted in shape from old Loki
  * runtime/src/common.cpp, rewritten for the new fork: sec only,
- * 512 KiB ring, `para` partition (not boot_para), no ATF-log
- * fallback, no hyp/telemetry.
+ * 512 KiB ring, `para` partition (not boot_para), /dev/mem with
+ * /proc/atf_log/raw_dump_all fallback, no hyp/telemetry.
  */
 #include "loki_rt/common.hpp"
 
@@ -143,37 +143,93 @@ bool read_dram_region(uint64_t phys_addr,
         out.clear();
         return true;
     }
+    std::string devmem_err;
     int fd = ::open("/dev/mem", O_RDONLY | O_SYNC);
-    if (fd < 0) {
-        err = std::string("Failed to open /dev/mem: ") + errno_str(errno) +
-              " (Android has no /dev/mem; use a saved ring file with --file)";
-        return false;
-    }
-    const long page = ::sysconf(_SC_PAGESIZE);
-    if (page <= 0) {
-        err = "sysconf(_SC_PAGESIZE) failed";
+    if (fd >= 0) {
+        const long page = ::sysconf(_SC_PAGESIZE);
+        if (page > 0) {
+            uint64_t base = phys_addr & ~static_cast<uint64_t>(page - 1);
+            uint64_t off_in_page = phys_addr - base;
+            size_t map_len = static_cast<size_t>(off_in_page + size);
+            void* map = ::mmap(nullptr, map_len, PROT_READ, MAP_SHARED, fd,
+                               static_cast<off_t>(base));
+            if (map != MAP_FAILED) {
+                out.resize(size);
+                /* Volatile-safe aligned copy: ATF log memory is mapped NC. */
+                const volatile uint8_t* src =
+                    static_cast<const volatile uint8_t*>(map) + off_in_page;
+                uint8_t* dst = out.data();
+                size_t n = size;
+                while (n > 0 && (reinterpret_cast<uintptr_t>(src) & 3U) != 0U) {
+                    *dst++ = *src++;
+                    --n;
+                }
+                while (n >= 4U) {
+                    uint32_t word = *reinterpret_cast<const volatile uint32_t*>(src);
+                    std::memcpy(dst, &word, sizeof(word));
+                    src += 4U;
+                    dst += 4U;
+                    n -= 4U;
+                }
+                while (n > 0) {
+                    *dst++ = *src++;
+                    --n;
+                }
+                ::munmap(map, map_len);
+                ::close(fd);
+                return true;
+            }
+            devmem_err = std::string("mmap(/dev/mem @ 0x") +
+                         std::to_string(phys_addr) + "): " + errno_str(errno);
+        } else {
+            devmem_err = "sysconf(_SC_PAGESIZE) failed";
+        }
         ::close(fd);
-        return false;
+    } else {
+        devmem_err = std::string("open(/dev/mem): ") + errno_str(errno);
     }
-    uint64_t base = phys_addr & ~static_cast<uint64_t>(page - 1);
-    uint64_t off_in_page = phys_addr - base;
-    size_t map_len = static_cast<size_t>(off_in_page + size);
-    void* map = ::mmap(nullptr, map_len, PROT_READ, MAP_SHARED, fd,
-                       static_cast<off_t>(base));
-    if (map == MAP_FAILED) {
-        err = std::string("Failed to mmap /dev/mem at 0x") +
-              std::to_string(phys_addr) + ": " + errno_str(errno);
-        ::close(fd);
-        return false;
-    }
-    out.resize(size);
-    std::memcpy(out.data(),
-                static_cast<const uint8_t*>(map) + off_in_page, size);
-    ::munmap(map, map_len);
-    ::close(fd);
-    return true;
-}
 
+    /*
+     * Stock Android has no /dev/mem, but MediaTek's atf_logger exposes
+     * the atf-log-reserved region (0xBFE00000..0xC0000000) through
+     * /proc/atf_log/raw_dump_all. The Loki ring at 0xBFF40000 lives
+     * inside that region on purpose, so read it through that proc file.
+     */
+    static const char* const kAtfRaw = "/proc/atf_log/raw_dump_all";
+    std::string proc_err;
+    std::vector<uint8_t> raw;
+    if (path_exists(kAtfRaw) && read_file_bytes(kAtfRaw, raw, proc_err)) {
+        if (phys_addr >= kAtfLogBase) {
+            uint64_t rel = phys_addr - kAtfLogBase;
+            if (rel <= raw.size() && size <= raw.size() - static_cast<size_t>(rel)) {
+                out.assign(raw.begin() + static_cast<std::ptrdiff_t>(rel),
+                           raw.begin() + static_cast<std::ptrdiff_t>(rel + size));
+                return true;
+            }
+        }
+        char buf[224];
+        std::snprintf(buf, sizeof(buf),
+                      "0x%llX+0x%zX is outside %s [0x%llX..0x%llX)",
+                      static_cast<unsigned long long>(phys_addr), size, kAtfRaw,
+                      static_cast<unsigned long long>(kAtfLogBase),
+                      static_cast<unsigned long long>(kAtfLogBase + raw.size()));
+        err = buf;
+        return false;
+    }
+
+    if (!devmem_err.empty() && !proc_err.empty())
+        err = "Neither /dev/mem (" + devmem_err + ") nor " + kAtfRaw +
+              " (" + proc_err + ") is readable";
+    else if (!devmem_err.empty())
+        err = "Neither /dev/mem (" + devmem_err + ") nor " + kAtfRaw +
+              " is readable";
+    else if (!proc_err.empty())
+        err = "/dev/mem missing and " + std::string(kAtfRaw) + " unreadable (" +
+              proc_err + ")";
+    else
+        err = "Neither /dev/mem nor /proc/atf_log/raw_dump_all is readable";
+    return false;
+}
 bool find_para_dev(const std::string& explicit_dev,
                    std::string& out_path,
                    std::string& err) {

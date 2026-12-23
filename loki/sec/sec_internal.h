@@ -28,15 +28,14 @@ struct loki_el3_state {
 	volatile u64 cont_seq;		/* +0x28 */
 	volatile u64 ext_entry;		/* +0x30 */
 	volatile u32 boot_stage;	/* +0x38: 0=LK, 1=U-Boot, 2=OS-locked */
-	volatile u32 init_done;		/* +0x3C: 1 once zeroed by entry stub */
+	volatile u32 reserved;		/* +0x3C */
 };
 
 _Static_assert(sizeof(struct loki_el3_state) == 64U,
 	       "loki_el3_state must be 64 bytes");
 _Static_assert(__builtin_offsetof(struct loki_el3_state, boot_stage) == 0x38U,
 	       "bl31_hook.S expects boot_stage at +0x38");
-_Static_assert(__builtin_offsetof(struct loki_el3_state, init_done) == 0x3CU,
-	       "bl31_hook.S expects init_done at +0x3C");
+
 
 #define LOKI_BOOT_STAGE_LK		0U
 #define LOKI_BOOT_STAGE_UBOOT		1U

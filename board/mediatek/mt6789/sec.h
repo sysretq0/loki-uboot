@@ -36,10 +36,10 @@
 #define LOKI_SEC_CONT_SIZE		(LOKI_SEC_RING_SIZE - LOKI_SEC_EARLY_SIZE)
 #define LOKI_SEC_CONT_CAPACITY		((LOKI_SEC_CONT_SIZE - 64U) / 64U)
 
-/* Default SMC filter: skip the noisy LPM and PSCI SMCs. Single
+/* Default SMC filter: skip the noisy LPM, DCM, WDT and PSCI SMCs. Single
  * source of truth: board sec.c, cmd/sec.c, and cmd/loki_fw.c all
  * use this value. */
-#define LOKI_SEC_FILTER_DEFAULT		((1U << 0) | (1U << 3))
+#define LOKI_SEC_FILTER_DEFAULT		((1U << 0) | (1U << 1) | (1U << 2) | (1U << 3))
 
 /* Persistent sec config in the `para` partition, offset 0. */
 #define LOKI_SEC_CFG_MAGIC		0x33454B4CU	/* "LKE3" */
@@ -79,23 +79,15 @@ int loki_sec_cfg_read(struct loki_sec_cfg *cfg);
  * Returns 0 on success, negative on error. */
 int loki_sec_cfg_write(const struct loki_sec_cfg *cfg);
 
-/* Enable tracing early, if the persistent config says so.
- * Called from board_late_init, after storage is available.
- * Returns 0 if tracing was enabled, 1 if sec is not enabled
- * in the config, negative on error. */
+/* Legacy hook point called from board_late_init. Tracing is now enabled
+ * unconditionally in EL3 at the first SiP SMC; this only checks hook
+ * presence. Returns 0 if present, -ENODEV otherwise. */
 int loki_sec_early_enable(void);
 
 /* Read bytes from the ring via the READ_RING SMC.
  * off is a byte offset in the 512 KiB ring, len is the byte count
  * (must be a multiple of 24 and fit in the ring). */
 int loki_sec_ring_read(u64 off, u64 *buf, u32 len);
-
-/* Returns 1 if Stage-2 (`loki_sec`) is loaded and active in EL3. */
-int loki_sec_is_ext_loaded(void);
-
-/* Load Stage-2 (`loki_sec` subpartition) from active lk_<slot>/lk storage
- * via STAGE_COPY + EXT_LOAD if not already loaded. Returns 0 on success. */
-int loki_sec_load_stage2(void);
 
 /* Lock privileged EL3 commands before handing control to Linux. */
 int loki_sec_lock_os(void);

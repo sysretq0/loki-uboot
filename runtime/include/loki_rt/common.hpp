@@ -45,6 +45,7 @@ namespace loki {
 // (frozen) + 448 KiB continuous (circular). Ends at 0xBFFC0000,
 // before the ATF log at 0xC0000000, no overlap.
 constexpr uint64_t kRingPhys = 0xBFF40000ULL;
+constexpr uint64_t kAtfLogBase = 0xBFE00000ULL;
 constexpr uint32_t kRingSize = LOKI_EL3_RING_SIZE;          // 512 KiB
 constexpr uint32_t kEarlySize = LOKI_EL3_EARLY_SIZE;        // 64 KiB
 constexpr uint32_t kEarlyCapacity = LOKI_EL3_EARLY_CAPACITY;  // 1024

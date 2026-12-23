@@ -29,6 +29,8 @@
  *   B (0x48220800 - 0x4820f880 = +0x10f80 -> imm26=0x43e0) = 0x140043e0
  */
 #define LOKI_EL3_BL31_PATCH_SIP_ENTRY		0x140043e0
+/* BL to hook vector +0x04 (0x48220804 - 0x482040fc = +0x1c708) */
+#define LOKI_EL3_BL31_PATCH_SIP_CALL		0x940071c2
 
 /* Stage-2 EL3 extension slot inside unused tail of 2 MiB BL31-reserved
  * (0x48200000..0x48400000; stock BL31 + 128 xlat tables end @ 0x482C6000;
@@ -52,6 +54,13 @@
 #define LOKI_EL3_ATF_LOG_BASE			0xBFE00000ULL
 #define LOKI_EL3_ATF_LOG_MAGIC			0xDB2AB1E8U
 #define LOKI_EL3_ATF_LOG_MIN_SIZE		0x00200000U
+
+/* Noisy runtime SiP FIDs suppressed once the early ring is frozen. These
+ * are high-volume kernel-side polling/control calls; the early boot
+ * sequence is already complete and captured before the gate closes. */
+#define LOKI_EL3_FID_KERNEL_UFS32		0xC2000276U
+#define LOKI_EL3_FID_VCORE32			0xC2000506U
+#define LOKI_EL3_FID_SCP_DVFS32		0xC2000232U
 
 /* Noisy SoC-specific SiP FIDs filtered by LOKI_TRACE_FILTER_* */
 #define LOKI_EL3_FID_LPM64			0xC2000507U

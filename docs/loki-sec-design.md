@@ -16,6 +16,23 @@ The first thing sec does is SMC tracking. Start with EL3
 plus the SMC tracer only. Do not build the full Stage-2
 extension yet.
 
+Current redesign: the tracer is unconditional. On the first MTK
+SiP SMC after BL31 starts, Stage-1 auto-initializes the dual ring
+inside the ATF-log reservation, zeroes both headers, applies the
+default filter (skip LPM/DCM/WDT/PSCI) and enables tracing. No
+U-Boot, `para`, or Stage-2 step is needed. Auto-init uses an atomic
+claim with bounded retry; if the region overlaps something that is
+not the ATF log reservation, tracing stays off. The runtime `loki`
+binary reads `/dev/mem` or falls back to `/proc/atf_log/raw_dump_all`.
+Stage-2 (`loki_sec`) is legacy and is not loaded by the hook.
+
+Noise gate: Stage-1 drops Trustonic scheduler/relay SMCs
+(`MC_SMC_*`, `TBASE_SMC_FASTCALL_RETURN`) and the repeated
+`TBASE_SMC_FASTCALL_FIQFORWARD_CONFIG` call. Once the early ring freezes
+at kernel handoff, it also drops the high-volume kernel UFS, VCORE and
+SCP-DVFS polling/control SMCs. The early boot sequence stays complete in
+the early ring; continuous captures only the remaining signal.
+
 ## What old Loki did (review)
 
 Sources read: `~/workspace/projects/loki/payload/sec/`
@@ -193,8 +210,9 @@ exactly stock.
 
 ### Toggle by menu (session only), persistent by manual write
 
-- Sec tracing is opt-in. Not enabled by default.
-- The Loki Firmware entry opens a submenu (cmd/loki_fw.c) with
+- Sec tracing now starts unconditionally at the first MTK SiP SMC;
+  the menu/config controls can disable it or change the filter.
+  The Loki Firmware entry opens a submenu (cmd/loki_fw.c) with
   session-only toggles: sec, hyp, init, plus clear/select all.
   The toggles change in-memory state for the current U-Boot
   session. They never write the persistent config.
@@ -204,13 +222,12 @@ exactly stock.
   at boot by the persistent config, the submenu shows sec ON;
   toggling it OFF disables tracing for this session only, and
   the next boot turns it on again, because para is untouched.
-- Persistent enable is a separate manual write, not a menu
-  action: the runtime binary `loki sec config on/off`, or `sec
-  on/off` at the U-Boot prompt (which writes para). On the next
-  boot, U-Boot reads para early (board_late_init), sees sec is
-  enabled, and issues an SMC to the hook to enable tracing,
-  before firmware loading. So the early SMCs are captured on
-  the next boot.
+- Persistent config is still written by the runtime binary `loki
+  sec config on/off` or `sec on/off` at the U-Boot prompt, but it
+  is no longer required to start tracing: the hook auto-enables
+  at the first MTK SiP SMC. The persistent filter/enabled values
+  can be applied by U-Boot after boot. The early SMCs are always
+  captured on every boot.
 - hyp and init are not implemented yet. Their submenu toggles
   flip RAM flags only and have no effect. The entries say so.
 - The submenu does not dump the ring. The ring is read with
@@ -227,7 +244,7 @@ Total: 512 KiB. Split into early and continuous.
   TEE). The hook reads SCR_EL3.NS to determine the
   source. This differentiates secure vs normal world
   SMCs, so the reader can filter.
-- Early ring: 64 KiB, 1024 records. Written during
+- Early ring: 64 KiB, 1023 records. Written during
   early boot, then frozen. It holds the firmware loading
   SMCs (SCP, SPM, modem) and other early boot SMCs.
   It is never overwritten.
@@ -254,14 +271,13 @@ Total: 512 KiB. Split into early and continuous.
    embedded in the bl2_ext cave patcher (via `.incbin`),
    as old Loki did. There is no `loki_sec` subpartition.
    U-Boot does not load the hook binary.
-2. **Boot, BL31 load:** bl2_ext installs the hook,
-   BL31 starts with the hook in place. Tracing is off.
-3. **Boot, U-Boot early:** U-Boot reads boot_para. If
-   sec is enabled, U-Boot issues an SMC (private FID,
-   TRACE_CTRL, enable=1) to the hook. The hook maps the
-   ring (512 KiB, at the reserved address) and enables
-   tracing. This happens before firmware loading, so
-   the early SMCs are captured.
+2. **Boot, BL31 load:** bl2_ext installs the hook and zeroes
+   the EL3 state; BL31 starts with the hook in place.
+3. **Boot, first MTK SiP SMC:** the hook atomically claims
+   auto-init, maps the ring (512 KiB at the reserved address),
+   zeroes both ring headers, sets the default filter and enables
+   tracing. This is independent of U-Boot/`para`/Stage-2, so
+   normal LK->Android boot gets the early trace too.
 4. **Boot, firmware loading:** U-Boot loads SCP, SPM,
    DPM, modem. Each issues SMCs. The hook records them
    in the early ring.

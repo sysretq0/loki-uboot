@@ -22,6 +22,7 @@ TARGET ?= mt6789
 # code is produced. Default 1, so a direct `make` here still
 # builds the hook, as before.
 LOKI_SEC ?= 1
+LOKI_UNIV_TAP ?= 0
 # hook at 0x66c0 is a BL to 0x436c4; cave at 0x16800, 5888 bytes).
 BL2_CAVE_BASE := 0x16800
 BL2_CAVE_SIZE := 5888
@@ -35,11 +36,15 @@ CFLAGS := -Os -fno-pie -fno-pic -mgeneral-regs-only -mstrict-align \
 	-ffreestanding -nostdlib -nostartfiles -Wall -Werror \
 	-march=armv8-a -mcpu=generic \
 	-I. -Itargets/$(TARGET)
-
 ASFLAGS := -fno-pie -fno-pic -mgeneral-regs-only -mstrict-align \
 	-ffreestanding -nostdlib -nostartfiles -Wall -Werror \
 	-march=armv8-a -mcpu=generic \
 	-I. -Itargets/$(TARGET)
+
+ifeq ($(LOKI_UNIV_TAP),1)
+CFLAGS += -DLOKI_EL3_UNIV_SMC_TAP=1
+ASFLAGS += -DLOKI_EL3_UNIV_SMC_TAP=1
+endif
 
 OBJS := $(BUILD_DIR)/bl31_hook.o $(BUILD_DIR)/bl31_hook_asm.o
 EXT_OBJS := $(BUILD_DIR)/el3_ext.o $(BUILD_DIR)/sec_main.o
