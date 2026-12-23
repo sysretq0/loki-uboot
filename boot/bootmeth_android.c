@@ -756,8 +756,7 @@ static int boot_android_normal(struct bootflow *bflow)
 	 * do_bootm_linux calls loki_fw_boot_load at EL2 for both
 	 * Android and mainline boots; it loads and starts the
 	 * firmware through the Loki EL3 gate before the kernel.
-	 * The consys carveouts are DT fixup and run later, in
-	 * ft_board_setup.
+	 * The kernel DT is not modified by U-Boot.
 	 */
 
 	loki_expdb_printf("ANDROID: starting bootm slot=%s ver=%u\n",

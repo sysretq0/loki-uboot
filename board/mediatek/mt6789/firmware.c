@@ -38,9 +38,7 @@
 #include <cpu_func.h>
 #include <env.h>
 #include <errno.h>
-#include <fdt_support.h>
 #include <linux/kernel.h>
-#include <linux/libfdt.h>
 #include <linux/string.h>
 #include <log.h>
 #include <malloc.h>
@@ -409,6 +407,7 @@ static void fw_part_name(char *buf, size_t size, const char *base,
 #define SCP_SMC_FID		0xC200040FU
 #define SCP_MAX_IMAGE		0x200000UL	/* 2 MiB max per image, LK */
 
+#if IS_ENABLED(CONFIG_LOKI_FW_SCP)
 /*
  * SCP staging, filled by loki_fw_load_scp for loki_fw_start_scp.
  * The load phase puts both images into heap staging buffers and
@@ -688,6 +687,8 @@ static int loki_fw_start_scp(void)
 	return 0;
 }
 
+#endif /* CONFIG_LOKI_FW_SCP */
+
 /*
  * SPM (system power management), stock LK loader 0x50F2ADB8.
  * Hardware-proven by the SMC trace, docs/firmware-loading.md.
@@ -701,16 +702,6 @@ static int loki_fw_start_scp(void)
  * 0x50F2AE9c compares (first_u32 >> 1) against this, so both
  * SPM2 (0x53504D32) and SPM3 (0x53504D33) pass. */
 #define SPM_MAGIC_SHIFTED	0x29A82699U
-
-/* Version string from the loaded image, for the DT spmfw_version
- * property. Set by loki_fw_load_spm, read by ft_board_setup. */
-static char spm_version[32];
-static bool spm_version_valid;
-
-const char *loki_fw_spm_version(void)
-{
-	return spm_version_valid ? spm_version : NULL;
-}
 
 /*
  * spm_extract_version - find the version string in the loaded
@@ -782,13 +773,15 @@ int loki_fw_load_spm(const char *slot)
 	/* Cache-clean after load, as LK does. */
 	flush_dcache_range(SPM_DRAM_BASE, SPM_DRAM_BASE + size);
 
-	/* Version string, for the DT. Non-fatal if not found. */
-	if (spm_extract_version((void *)SPM_DRAM_BASE, size,
-				spm_version, sizeof(spm_version)) == 0) {
-		spm_version_valid = true;
-		log_info("LOKI FW: spmfw version %s\n", spm_version);
-	} else {
-		log_warning("LOKI FW: spmfw version string not found\n");
+	/* Version string, informational only. Non-fatal if not found. */
+	{
+		char version[32];
+
+		if (spm_extract_version((void *)SPM_DRAM_BASE, size,
+					version, sizeof(version)) == 0)
+			log_info("LOKI FW: spmfw version %s\n", version);
+		else
+			log_warning("LOKI FW: spmfw version string not found\n");
 	}
 
 	mmu_change_region_attr(SPM_DRAM_BASE, SPM_DRAM_SIZE, PTE_TYPE_FAULT);
@@ -1200,8 +1193,7 @@ static const struct {
  * DRAM when the SMCs run).
  *
  * Stock LK order (io_task_start): SCP, SPM, DPM, modem. The
- * consys carveouts are DT fixup and run later, in ft_board_setup,
- * when the kernel DT is prepared. Only U-Boot loads firmware.
+ * Only U-Boot loads firmware; the kernel DT is left untouched.
  * Returns 0 or a negative errno. Fails loudly on the first error:
  * the kernel expects this firmware running, so the boot must not
  * continue without it.
@@ -1215,9 +1207,13 @@ int loki_fw_load_all(const char *slot)
 		return -EINVAL;
 	}
 
+#if IS_ENABLED(CONFIG_LOKI_FW_SCP)
 	ret = loki_fw_load_scp(slot);
 	if (ret)
 		return ret;
+#else
+	log_info("LOKI FW: SCP skipped (CONFIG_LOKI_FW_SCP=n), kernel owns it\n");
+#endif
 	ret = loki_fw_load_spm(slot);
 	if (ret)
 		return ret;
@@ -1251,9 +1247,11 @@ int loki_fw_start(void)
 	unsigned int i;
 	int ret;
 
+#if IS_ENABLED(CONFIG_LOKI_FW_SCP)
 	ret = loki_fw_start_scp();
 	if (ret)
 		return ret;
+#endif
 	ret = loki_fw_start_spm();
 	if (ret)
 		return ret;
@@ -1280,6 +1278,7 @@ int loki_fw_start(void)
  * U-Boot session do not restart the firmware. */
 static bool loki_fw_started_ok;
 
+#if IS_ENABLED(CONFIG_LOKI_FW_SCP)
 static void fw_free_scp_staging(void)
 {
 	free(scp_rv55_stage);
@@ -1287,28 +1286,11 @@ static void fw_free_scp_staging(void)
 	free(scp_dram_stage);
 	scp_dram_stage = NULL;
 }
-
-static void fw_spm_read_version_only(const char *slot)
+#else
+static void fw_free_scp_staging(void)
 {
-	char part[16];
-	u8 *buf;
-	int size;
-
-	if (spm_version_valid || !slot)
-		return;
-	buf = malloc(SPM_DRAM_SIZE);
-	if (!buf)
-		return;
-	fw_part_name(part, sizeof(part), "spmfw", slot);
-	size = loki_fw_load(part, "spmfw", buf, SPM_DRAM_SIZE);
-	if (size > 0 &&
-	    spm_extract_version(buf, size, spm_version,
-				sizeof(spm_version)) == 0) {
-		spm_version_valid = true;
-		log_info("LOKI FW: spmfw version %s\n", spm_version);
-	}
-	free(buf);
 }
+#endif
 
 int loki_fw_bringup(const char *slot)
 {
@@ -1383,299 +1365,4 @@ int loki_fw_boot_load(void)
 	}
 
 	return loki_fw_bringup(slot);
-}
-
-/*
- * Consys carveouts and the SPM version, DT work.
- * CONSYS_EMI_BASE uses 0x7F000000 (matches EMIMPU region 27 and LK consys_emi_reserved).
- * WIFI_EMI_BASE uses 0xBF000000 (16 MiB-aligned, matching lk_main_dtb
- * emi-alignment/emi-max-addr and EMIMPU region 18).
- */
-#define CONSYS_EMI_BASE		0x7F000000UL
-#define WIFI_EMI_BASE		0xBF000000UL
-#define CONSYS_MMIO_SET	0x10007018UL
-#define CONSYS_MMIO_SET_BITS	0x88001000U
-
-static int fw_find_resv_by_reg(void *blob, int parent, u64 base, u64 size)
-{
-	int sub;
-
-	fdt_for_each_subnode(sub, blob, parent) {
-		int len;
-		const fdt32_t *prop = fdt_getprop(blob, sub, "reg", &len);
-		u64 b, s;
-
-		if (!prop || len < 16)
-			continue;
-		b = ((u64)fdt32_to_cpu(prop[0]) << 32) | fdt32_to_cpu(prop[1]);
-		s = ((u64)fdt32_to_cpu(prop[2]) << 32) | fdt32_to_cpu(prop[3]);
-		if (b == base && s == size)
-			return sub;
-	}
-	return -FDT_ERR_NOTFOUND;
-}
-
-static int fw_add_resv_nomap(void *blob, int parent, const char *name,
-			     u64 base, u64 size, bool is_ramoops)
-{
-	int node;
-	fdt32_t reg[4];
-
-	if (fw_find_resv_by_reg(blob, parent, base, size) >= 0)
-		return 0;
-
-	node = fdt_find_or_add_subnode(blob, parent, name);
-	if (node < 0)
-		return node;
-	reg[0] = cpu_to_fdt32((u32)(base >> 32));
-	reg[1] = cpu_to_fdt32((u32)base);
-	reg[2] = cpu_to_fdt32((u32)(size >> 32));
-	reg[3] = cpu_to_fdt32((u32)size);
-	if (fdt_setprop(blob, node, "reg", reg, sizeof(reg)) < 0)
-		return -ENOSPC;
-	fdt_setprop_empty(blob, node, "no-map");
-	if (is_ramoops) {
-		fdt_setprop_string(blob, node, "compatible", "ramoops");
-		fdt_setprop_u32(blob, node, "record-size", 0x1000);
-		fdt_setprop_u32(blob, node, "console-size", 0x40000);
-		fdt_setprop_u32(blob, node, "ftrace-size", 0x1000);
-		fdt_setprop_u32(blob, node, "pmsg-size", 0x10000);
-		fdt_setprop_u32(blob, node, "ecc-size", 0);
-	}
-	return 0;
-}
-
-/*
- * Stock Android vendor_boot_b omits /reserved-memory carveouts and ships a 1 GiB
- * /memory placeholder (relying on LK mblock fixups). Populate the missing
- * stock carveouts and expand /memory to 8 GiB when TEE (0x70000000) is absent.
- */
-static int fw_fixup_stock_mem_and_resv(void *blob)
-{
-	static const struct {
-		const char *name;
-		u64 base;
-		u64 size;
-	} mtk_resv[] = {
-		{ "memory@48080000", 0x48080000ULL, 0x10000ULL },
-		{ "ramoops@48090000", 0x48090000ULL, 0xe0000ULL },
-		{ "memory@48170000", 0x48170000ULL, 0x10000ULL },
-		{ "memory@48200000", 0x48200000ULL, 0x200000ULL },
-		{ "memory@48401000", 0x48401000ULL, 0x1000ULL },
-		{ "memory@50700000", 0x50700000ULL, 0x800000ULL },
-		{ "memory@70000000", 0x70000000ULL, 0x6c00000ULL },
-		{ "memory@7f000000", 0x7f000000ULL, 0x500000ULL },
-		{ "memory@7f600000", 0x7f600000ULL, 0x800000ULL },
-		{ "memory@7feb0000", 0x7feb0000ULL, 0x100000ULL },
-		{ "memory@7ffbf000", 0x7ffbf000ULL, 0x40000ULL },
-		{ "memory@7ffff000", 0x7ffff000ULL, 0x1000ULL },
-		{ "memory@8c000000", 0x8c000000ULL, 0x16a0000ULL },
-		{ "memory@8e000000", 0x8e000000ULL, 0xe10000ULL },
-		{ "memory@8f000000", 0x8f000000ULL, 0x7a0000ULL },
-		{ "memory@9fd60000", 0x9fd60000ULL, 0x110000ULL },
-		{ "memory@9fe70000", 0x9fe70000ULL, 0x180000ULL },
-		{ "memory@bf7f0000", 0xbf7f0000ULL, 0x10000ULL },
-		{ "memory@bf800000", 0xbf800000ULL, 0x600000ULL },
-		{ "memory@bfe00000", 0xbfe00000ULL, 0x200000ULL },
-		{ "memory@d0000000", 0xd0000000ULL, 0x200000ULL },
-		{ "memory@d0200000", 0xd0200000ULL, 0x200000ULL },
-		{ "memory@dc000000", 0xdc000000ULL, 0x13f0000ULL },
-		{ "memory@ddc00000", 0xddc00000ULL, 0x430000ULL },
-		{ "memory@de800000", 0xde800000ULL, 0x2c40000ULL },
-		{ "memory@e3200000", 0xe3200000ULL, 0xe00000ULL },
-		{ "memory@fd000000", 0xfd000000ULL, 0x100000ULL },
-		{ "memory@fe007000", 0xfe007000ULL, 0x1ff8000ULL },
-		{ "memory@13ffff000", 0x13ffff000ULL, 0x1000ULL },
-		{ "memory@23ffff000", 0x23ffff000ULL, 0x1000ULL },
-	};
-	int parent, mem, len;
-	unsigned int i;
-
-	parent = fdt_find_or_add_subnode(blob, 0, "reserved-memory");
-	if (parent < 0)
-		return parent;
-	if (fw_find_resv_by_reg(blob, parent, 0x70000000ULL, 0x6c00000ULL) >= 0)
-		return 0;
-
-	fdt_setprop_u32(blob, parent, "#address-cells", 2);
-	fdt_setprop_u32(blob, parent, "#size-cells", 2);
-	fdt_setprop_empty(blob, parent, "ranges");
-
-	for (i = 0; i < ARRAY_SIZE(mtk_resv); i++) {
-		int ret = fw_add_resv_nomap(blob, parent, mtk_resv[i].name,
-					    mtk_resv[i].base, mtk_resv[i].size,
-					    mtk_resv[i].base == 0x48090000ULL);
-		if (ret < 0)
-			return ret;
-	}
-
-	mem = fdt_node_offset_by_prop_value(blob, -1, "device_type", "memory", 7);
-	if (mem >= 0) {
-		const fdt32_t *reg = fdt_getprop(blob, mem, "reg", &len);
-
-		if (reg && len == 16 && fdt32_to_cpu(reg[2]) == 0 &&
-		    fdt32_to_cpu(reg[3]) <= 0x40000000U) {
-			fdt32_t full_reg[4] = {
-				cpu_to_fdt32(0), cpu_to_fdt32(0x40000000U),
-				cpu_to_fdt32(2), cpu_to_fdt32(0),
-			};
-
-			fdt_setprop(blob, mem, "reg", full_reg, sizeof(full_reg));
-		}
-	}
-
-	return 0;
-}
-
-static int fw_consys_carveout(void *blob, const char *path,
-			      const char *fallback, const char *resv_name,
-			      u64 base, bool is_wifi)
-{
-	int node, parent, resv;
-	const fdt32_t *prop;
-	int len;
-	u32 size, align, max_addr;
-	fdt32_t reg[4];
-	unsigned int phandle;
-
-	node = fdt_path_offset(blob, path);
-	if (node < 0 && fallback)
-		node = fdt_path_offset(blob, fallback);
-	if (node < 0)
-		return 0;	/* node absent (e.g. mainline DT), skip */
-
-	prop = fdt_getprop(blob, node, "emi-size", &len);
-	if (!prop || len < 4)
-		return 0;	/* no carveout props, skip */
-	size = fdt32_to_cpu(prop[0]);
-
-	prop = fdt_getprop(blob, node, "emi-alignment", &len);
-	align = (prop && len >= 4) ? fdt32_to_cpu(prop[0]) : 0x1000000;
-
-	prop = fdt_getprop(blob, node, "emi-max-addr", &len);
-	max_addr = (prop && len >= 4) ? fdt32_to_cpu(prop[0]) : 0xffffffff;
-
-	if (!align || base % align || base + size > max_addr ||
-	    base + size < base) {
-		log_err("LOKI FW: consys %s base 0x%llx does not fit (size 0x%x, align 0x%x, max 0x%x)\n",
-			path, base, size, align, max_addr);
-		return -EINVAL;
-	}
-
-	/* Write the base back as emi-addr, as LK does. */
-	if (fdt_setprop_u32(blob, node, "emi-addr", (u32)base) < 0)
-		return -ENOSPC;
-
-	/* Reuse an existing reserved-memory node at this base/size when present
-	 * so mainline/Android DTBs do not get duplicate carveout siblings. */
-	parent = fdt_find_or_add_subnode(blob, 0, "reserved-memory");
-	if (parent < 0)
-		return parent;
-	fdt_setprop_u32(blob, parent, "#address-cells", 2);
-	fdt_setprop_u32(blob, parent, "#size-cells", 2);
-	fdt_setprop_empty(blob, parent, "ranges");
-
-	resv = fw_find_resv_by_reg(blob, parent, base, size);
-	if (resv < 0) {
-		resv = fdt_find_or_add_subnode(blob, parent, resv_name);
-		if (resv < 0)
-			return resv;
-		reg[0] = cpu_to_fdt32(0);
-		reg[1] = cpu_to_fdt32((u32)base);
-		reg[2] = cpu_to_fdt32(0);
-		reg[3] = cpu_to_fdt32(size);
-		if (fdt_setprop(blob, resv, "reg", reg, sizeof(reg)) < 0)
-			return -ENOSPC;
-		fdt_setprop_empty(blob, resv, "no-map");
-	}
-	if (is_wifi && !fdt_getprop(blob, resv, "compatible", NULL))
-		fdt_setprop_string(blob, resv, "compatible", "shared-dma-pool");
-
-	/*
-	 * The WiFi carveout is a shared DMA pool. LK pre-allocates
-	 * a phandle for the reserved-memory node; point the WiFi
-	 * node's memory-region at it so the kernel DMA code finds
-	 * the pool. If the phandle cannot be created, the emi-addr
-	 * above is still the primary mechanism, so warn and continue.
-	 */
-	if (is_wifi) {
-		phandle = fdt_create_phandle(blob, resv);
-		if (!phandle) {
-			log_warning("LOKI FW: no phandle for %s\n",
-				    resv_name);
-		} else if (fdt_setprop_u32(blob, node, "memory-region",
-					   phandle) < 0) {
-			log_warning("LOKI FW: cannot set memory-region for %s\n",
-				    resv_name);
-		}
-	}
-
-	log_info("LOKI FW: %s EMI carveout 0x%llx + 0x%x\n",
-		 path, base, size);
-	return 1;	/* one carveout done */
-}
-
-static int fw_spm_version_dt(void *blob)
-{
-	const char *ver = loki_fw_spm_version();
-	int node;
-
-	if (!ver)
-		return 0;	/* SPM not loaded (e.g. mainline path) */
-
-	/*
-	 * Which DT node LK writes spmfw_version into is unproven
-	 * (the extractor 0x50F2B048's target node was not
-	 * determined). Try the SPM node by compatible, then fall
-	 * back to the root. The version is informational; a missing
-	 * node is a warning, not a failure.
-	 */
-	node = fdt_node_offset_by_compatible(blob, -1,
-					     "mediatek,mt6789-spm");
-	if (node < 0)
-		node = fdt_node_offset_by_compatible(blob, -1,
-						     "mediatek,spm");
-	if (node < 0)
-		node = 0;
-	if (fdt_setprop_string(blob, node, "spmfw_version", ver) < 0) {
-		log_warning("LOKI FW: cannot write spmfw_version\n");
-		return 0;
-	}
-	return 0;
-}
-
-int loki_fw_dt_setup(void *blob)
-{
-	int ret, done = 0;
-
-	if (!spm_version_valid)
-		fw_spm_read_version_only(env_get("android_slot"));
-
-	ret = fw_fixup_stock_mem_and_resv(blob);
-	if (ret)
-		return ret;
-
-	ret = fw_spm_version_dt(blob);
-	if (ret)
-		return ret;
-
-	ret = fw_consys_carveout(blob, "/soc/consys", NULL,
-				 "consys_emi_reserved", CONSYS_EMI_BASE,
-				 false);
-	if (ret < 0)
-		return ret;
-	done += ret;
-
-	ret = fw_consys_carveout(blob, "/soc/wifi", "/wifi",
-				 "shared-dma-pool_wifi-reserve-memory_dma",
-				 WIFI_EMI_BASE, true);
-	if (ret < 0)
-		return ret;
-	done += ret;
-
-	if (done)
-		writel(readl(CONSYS_MMIO_SET) | CONSYS_MMIO_SET_BITS,
-		       CONSYS_MMIO_SET);
-
-	return 0;
 }

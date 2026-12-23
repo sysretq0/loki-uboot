@@ -48,6 +48,22 @@ config LOKI_PAYLOAD_NAME
 	  so there is no separate payload to chainload from a
 	  Loki menu. U-Boot's own bootmenu chooses what to boot.
 
+config LOKI_FW_SCP
+	bool "Load SCP firmware in U-Boot"
+	default y
+	help
+	  When enabled (default), U-Boot loads and starts the SCP
+	  (tinysys) firmware from the slotted `scp` partition before
+	  the kernel, reproducing stock LK: sub 2 on the pristine
+	  DRAM region, the info words, the SRAM copy, the SMC
+	  sequence, and the SCP EMI MPU regions.
+
+	  When disabled, U-Boot leaves the SCP completely untouched:
+	  no partition read, no SMC, no DRAM/SRAM/register writes.
+	  The kernel then owns SCP directly (for example a remoteproc
+	  /mtk_scp driver loading the firmware itself). SPM, DPM, and
+	  modem loading are unchanged.
+
 config LOKI_SEC
 	bool "Loki sec — EL3 hook and SMC tracer"
 	default y

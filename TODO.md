@@ -59,8 +59,9 @@ disassembly, `lk.bin`.
 Implemented 2026-12-06, branch `loki`, built and verified
 (pack + verify), NOT flashed, NOT run on hardware:
 `board/mediatek/mt6789/firmware.c` + `firmware.h`, wired
-into `boot_android_normal()`, DT fixups in
-`ft_board_setup()`. Commits: shared helper, SCP, SPM,
+into `boot_android_normal()` (DT fixups in `ft_board_setup()` were
+removed later on 2026-12-23; kernel DTS owns that policy now).
+Commits: shared helper, SCP, SPM,
 DPM, modem, consys carveouts, wiring, docs. Image SHA
 (see the wiring commit; the image changes as the code
 changes — do not trust a SHA from this TODO, read it
@@ -216,3 +217,12 @@ evidence.
 - Do not assume the panic is DTBO-related until the U-Boot log
   or the kernel panic message is seen. It could be the DTB, the
   ramdisk, bootconfig, cmdline, or something else.
+
+## Kernel DT ownership and SCP handoff (2026-12-23)
+
+U-Boot kernel DT fixups were removed: reserved-memory nodes,
+/memory expansion, consys/WiFi EMI carveouts, spmfw_version, and
+the loki-sec ring node now belong in the kernel DTS. SCP loading
+is gated by CONFIG_LOKI_FW_SCP (default y); set it to n to let
+the kernel own SCP directly. configs/mt6789_advan_x1_noscp_defconfig
+is the normal-hook no-SCP build.

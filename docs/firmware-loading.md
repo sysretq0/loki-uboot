@@ -2,9 +2,15 @@
 
 Status: implemented in U-Boot (2026-12-06, branch `loki`).
 `board/mediatek/mt6789/firmware.c` + `firmware.h`, wired into
-`boot_android_normal()` in `boot/bootmeth_android.c`, DT fixups
-in `ft_board_setup()`. Built and verified (pack + verify), not
-flashed, not run on hardware. See "U-Boot implementation" below.
+`boot_android_normal()` in `boot/bootmeth_android.c`. Built and
+verified (pack + verify), not flashed, not run on hardware. See
+"U-Boot implementation" below.
+
+Kernel DT ownership: U-Boot no longer performs any kernel DT
+fixups. The reserved-memory nodes, /memory range, consys/WiFi
+EMI carveouts and `spmfw_version` belong in the kernel DTS. The
+SCP load can be disabled at compile time with
+`CONFIG_LOKI_FW_SCP=n`, leaving SCP to the kernel.
 
 Source: stock LK disassembly, `lk.bin`, traced 2026-12-06.
 All VAs are `0xFFFF000050F…` (LK base `0xFFFF000050F00000`).
@@ -444,13 +450,15 @@ exists for them in this binary.
 Code: `board/mediatek/mt6789/firmware.c` + `firmware.h`.
 Firmware start runs at EL2 via `loki_fw_bringup`, after the
 EL3 gate opens.
-DT fixups (`loki_fw_dt_setup()`) run in `ft_board_setup()`
-in `board/mediatek/mt6789/mt6789.c`.
+DT fixups were removed (2026-12-23): U-Boot does not modify
+the kernel DT. Reserved-memory, /memory size, consys/WiFi
+carveouts and spmfw_version are controlled by the kernel DTS.
 
 Load order (stock LK `io_task_start` order): SCP, SPM,
-DPM, modem, then the late EMIMPU calls. Consys carveouts
-are DT fixup and run later, in `ft_board_setup`, when the
-kernel DT is prepared.
+DPM, modem, then the late EMIMPU calls. Consys carveouts and
+other DT policy are left to the kernel DTS.
+`CONFIG_LOKI_FW_SCP=n` skips SCP load and start entirely so
+the kernel owns SCP directly.
 
 ### Exception level split (2026-12-06)
 

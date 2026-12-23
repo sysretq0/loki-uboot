@@ -4,7 +4,6 @@
  */
 
 #include <dm.h>
-#include <env.h>
 #include <fastboot.h>
 #include <fdt_support.h>
 #include <init.h>
@@ -15,7 +14,6 @@
 #include <asm/arch/mt6789.h>
 #include <asm/io.h>
 #include <linux/libfdt.h>
-#include "firmware.h"
 #if IS_ENABLED(CONFIG_LOKI_SEC)
 #include "sec.h"
 #endif
@@ -97,80 +95,6 @@ int board_fix_fdt(void *rw_fdt_blob)
 	}
 
 	return 0;
-}
-
-/*
- * ft_board_setup - reserve the Loki sec SMC ring in the kernel DT.
- *
- * The 512 KiB ring (see sec.h) must not be overwritten by the kernel.
- * Add it as a no-map reserved-memory node. The ring base is provisional
- * (see loki/sec/targets/mt6789/target_config.h). If the base changes,
- * sec.h must change with it.
- *
- * Only when CONFIG_LOKI_SEC is set. Without sec there is no ring,
- * so there is nothing to reserve.
- */
-const char *board_fdt_chosen_bootargs(const struct fdt_property *fdt_ba)
-{
-	static char merged_bootargs[2048];
-	const char *env_ba = env_get("bootargs");
-	const char *dtb_ba = (fdt_ba && fdt32_to_cpu(fdt_ba->len) > 0) ?
-			     fdt_ba->data : NULL;
-
-	if (!dtb_ba || !*dtb_ba)
-		return env_ba;
-	if (!env_ba || !*env_ba) {
-		snprintf(merged_bootargs, sizeof(merged_bootargs), "%s", dtb_ba);
-		return merged_bootargs;
-	}
-	snprintf(merged_bootargs, sizeof(merged_bootargs), "%s %s", dtb_ba,
-		 env_ba);
-	return merged_bootargs;
-}
-
-int ft_board_setup(void *blob, struct bd_info *bd)
-{
-	int ret;
-
-	/*
-	 * Loki firmware DT fixups: spmfw_version, the consys and
-	 * WiFi EMI carveouts, and the consys MMIO bit. Runs on every
-	 * bootm path, but is a no-op when the DT has no consys/wifi
-	 * nodes and SPM was not loaded (e.g. the mainline path).
-	 */
-	ret = loki_fw_dt_setup(blob);
-	if (ret)
-		return ret;
-
-#if IS_ENABLED(CONFIG_LOKI_SEC)
-	int parent, node;
-	fdt32_t reg[4];
-
-	(void)bd;
-
-	parent = fdt_find_or_add_subnode(blob, 0, "reserved-memory");
-	if (parent < 0)
-		return parent;
-	fdt_setprop_u32(blob, parent, "#address-cells", 2);
-	fdt_setprop_u32(blob, parent, "#size-cells", 2);
-	fdt_setprop_empty(blob, parent, "ranges");
-
-	node = fdt_add_subnode(blob, parent, "loki-sec-ring");
-	if (node < 0)
-		return node;
-	reg[0] = cpu_to_fdt32(0);
-	reg[1] = cpu_to_fdt32((u32)LOKI_SEC_RING_PHYS);
-	reg[2] = cpu_to_fdt32(0);
-	reg[3] = cpu_to_fdt32(LOKI_SEC_RING_SIZE);
-	fdt_setprop(blob, node, "reg", reg, sizeof(reg));
-	fdt_setprop_empty(blob, node, "no-map");
-
-	return 0;
-#else
-	(void)blob;
-	(void)bd;
-	return 0;
-#endif
 }
 
 int board_init(void)

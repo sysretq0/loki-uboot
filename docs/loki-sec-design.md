@@ -235,9 +235,9 @@ Total: 512 KiB. Split into early and continuous.
   Always recording. Overwrites the oldest entries when
   it fills. Holds a large window of recent SMCs.
 - Total: 64 KiB + 448 KiB = 512 KiB.
-- The ring lives in DRAM. U-Boot must reserve it in the
-  DT, as a reserved-memory node, before the kernel boots,
-  so the kernel does not overwrite it.
+- The ring lives in DRAM. The kernel DTS must reserve it as a
+  reserved-memory node so the kernel does not overwrite it.
+  U-Boot no longer writes this DT node.
 - Ring address: provisionally 0xBFF40000, 512 KiB, ending
   at 0xBFFC0000. It fits inside the ATF log area without
   overlapping the ATF log itself at 0xC0000000, with
@@ -265,9 +265,10 @@ Total: 512 KiB. Split into early and continuous.
 4. **Boot, firmware loading:** U-Boot loads SCP, SPM,
    DPM, modem. Each issues SMCs. The hook records them
    in the early ring.
-5. **Boot, kernel:** U-Boot reserves the ring in the DT
-   (reserved-memory node). The kernel does not overwrite
-   it. The hook keeps recording into the continuous ring.
+5. **Boot, kernel:** the kernel DTS reserves the ring
+   (reserved-memory node); U-Boot does not modify the DT.
+   The kernel does not overwrite it. The hook keeps recording
+   into the continuous ring.
 6. **Menu:** the Loki Firmware entry opens the submenu
    (cmd/loki_fw.c). Its sec toggle flips live tracing for
    this session only (TRACE_CTRL SMC, no para write). The
@@ -307,10 +308,10 @@ Implemented, on branch `loki`, commits dd35935be96 through 6d484a32fe5:
   (SMC, PING, TRACE_CTRL, TRACE_STATUS, READ_RING), the persistent
   config in the `para` partition (magic LKE3), and early enable
   from board_late_init.
-- `board/mediatek/mt6789/mt6789.c` — ft_board_setup reserves the
-  512 KiB ring as a no-map reserved-memory node in the kernel DT.
-- `configs/mt6789_advan_x1_defconfig` — CONFIG_OF_BOARD_SETUP=y
-  (so ft_board_setup is called) and CONFIG_CMD_SEC=y.
+- `board/mediatek/mt6789/mt6789.c` — kernel DT fixups were
+  removed; the 512 KiB ring reservation must live in the kernel DTS.
+- `configs/mt6789_advan_x1_defconfig` — CONFIG_CMD_SEC=y. The
+  kernel DT is no longer modified; CONFIG_OF_BOARD_SETUP was removed.
 - `cmd/sec.c` — the sec command (status, on, off, toggle, ring).
   `sec ring [n] [all|secure|normal]` dumps the early ring (all
   records, the firmware loading SMCs) first, then the last n

@@ -73,27 +73,19 @@ int loki_fw_read_part(const char *part_name, u64 byte_off, u32 len, void *buf);
  * in loki_fw_start_scp, after sub 2. Returns 0 or a negative
  * errno. Fails loudly.
  */
-int loki_fw_load_scp(const char *slot);
+int loki_fw_load_scp(const char *slot);	/* CONFIG_LOKI_FW_SCP only */
 
 /*
  * loki_fw_load_spm - EL2 phase: load the SPM firmware.
  *
  * Loads spmfw from the slotted `spmfw` partition (slot is "a" or
  * "b") into the 64 KiB reserved region at 0x77FF0000, checks the
- * SPM2/SPM3 magic, cache-cleans, and extracts the version string.
+ * SPM2/SPM3 magic, cache-cleans, and logs the version string.
  * No SMC; the SMC runs in loki_fw_start_spm. Returns 0 or a negative
  * errno. Fails loudly, except the version string, which is
  * informational.
  */
 int loki_fw_load_spm(const char *slot);
-
-/*
- * loki_fw_spm_version - version string from the loaded spmfw
- * image ("pcm_suspend_moet_V14"), or NULL if SPM was not loaded
- * or the version was not found. For ft_board_setup, which writes
- * it into the DT as spmfw_version.
- */
-const char *loki_fw_spm_version(void);
 
 /*
  * loki_fw_load_dpm - load the DPM firmware.
@@ -129,8 +121,7 @@ int loki_fw_load_modem(const char *slot);
  * Reads the images from their partitions into DRAM or heap
  * staging, and does the register pokes that do not touch the
  * SCP (DPM SRAM power-up and start, modem MTCMOS). No SMCs.
- * Stock LK order: SCP, SPM, DPM, modem. The consys carveouts
- * are DT fixup and run later, in ft_board_setup. Slot is the
+ * Stock LK order: SCP, SPM, DPM, modem. Slot is the
  * letter ("a" or "b"). Returns 0 or a negative errno. Fails
  * loudly on the first error: the kernel expects this firmware
  * running, so the boot must not continue without it. Called
@@ -171,19 +162,5 @@ int loki_fw_boot_load(void);
  * Loki EL3 hook, then re-locking it and flushing diagnostics to expdb.
  */
 int loki_fw_bringup(const char *slot);
-
-/*
- * loki_fw_dt_setup - firmware DT fixups, called from
- * ft_board_setup before the kernel boots.
- *
- * Writes spmfw_version into the DT (from the loaded spmfw image,
- * if SPM was loaded), reserves the consys and WiFi EMI carveouts
- * from the kernel DT props, writes emi-addr back, and sets the
- * consys MMIO bit. DT fixup, not a load. A DT without the
- * consys/wifi nodes (e.g. mainline) is a no-op. Returns 0 or a
- * negative errno; a carveout base that does not fit the DT props
- * fails loudly.
- */
-int loki_fw_dt_setup(void *blob);
 
 #endif /* __MT6789_FIRMWARE_H */
