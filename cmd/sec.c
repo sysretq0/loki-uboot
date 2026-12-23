@@ -7,6 +7,7 @@
  *   sec on            - enable tracing now and persist enabled=1
  *   sec off           - disable tracing now and persist enabled=0
  *   sec toggle        - flip the persistent config, apply immediately
+ *   sec filter <mask> - set SMC filter mask (live + persistent)
  *   sec ring [n] [all|secure|normal]
  *                       - dump the early ring (all records, firmware
  *                         loading SMCs) then the last n records from
@@ -73,18 +74,24 @@ static int do_sec_status(void)
 {
 	struct loki_sec_cfg cfg;
 	u32 status = 0;
-	u64 seq = 0;
+	u64 seq = 0, eseq = 0, cseq = 0;
 	int ret;
 
 	printf("loki sec:\n");
 	printf("  hook present: %s\n", loki_sec_is_present() ? "yes" : "no");
 	if (loki_sec_is_present()) {
-		ret = loki_sec_status(&status, &seq);
+		ret = loki_sec_status_full(&status, &seq, &eseq, &cseq);
 		if (ret == 0) {
 			printf("  tracing: %s\n", (status & 1U) ? "on" : "off");
 			printf("  ring mapped: %s\n", (status & 2U) ? "yes" : "no");
 			printf("  early frozen: %s\n", (status & 4U) ? "yes" : "no");
-			printf("  write_seq: %llu\n", (unsigned long long)seq);
+			printf("  stage2 loaded: %s\n", (status & 0x10U) ? "yes" : "no");
+			printf("  attached without reset: %s\n",
+			       (status & 0x20U) ? "yes" : "no");
+			printf("  write_seq: %llu early_seq: %llu cont_seq: %llu\n",
+			       (unsigned long long)seq,
+			       (unsigned long long)eseq,
+			       (unsigned long long)cseq);
 		} else {
 			printf("  status failed: %d\n", ret);
 		}
@@ -97,6 +104,38 @@ static int do_sec_status(void)
 		       cfg.enabled, cfg.filter_mask);
 	else
 		printf("  persistent config: read failed: %d\n", ret);
+	return CMD_RET_SUCCESS;
+}
+
+static int sec_set_filter(u32 mask)
+{
+	struct loki_sec_cfg cfg;
+	int ret = loki_sec_cfg_read(&cfg);
+
+	if (ret == -ENOENT) {
+		memset(&cfg, 0, sizeof(cfg));
+		cfg.enabled = 1U;
+	} else if (ret != 0) {
+		printf("sec: read para config failed: %d\n", ret);
+		return CMD_RET_FAILURE;
+	}
+	cfg.enabled = 1U;
+	cfg.filter_mask = mask;
+	ret = loki_sec_cfg_write(&cfg);
+	if (ret) {
+		printf("sec: write para config failed: %d\n", ret);
+		return CMD_RET_FAILURE;
+	}
+	if (!loki_sec_is_present()) {
+		printf("sec: filter set to 0x%x, hook not present\n", mask);
+		return CMD_RET_SUCCESS;
+	}
+	ret = loki_sec_enable(mask);
+	if (ret) {
+		printf("sec: apply filter 0x%x failed: %d\n", mask, ret);
+		return CMD_RET_FAILURE;
+	}
+	printf("sec: filter set to 0x%x (live + persistent)\n", mask);
 	return CMD_RET_SUCCESS;
 }
 
@@ -116,6 +155,17 @@ static void sec_print_rec(u64 seq, const u64 *rec)
 	char name[48];
 
 	loki_smc_name(fid, name, sizeof(name));
+	if (flags & (1U << 4)) {
+		printf("%5llu %12llu %08x %s%s cpu%u a1=%016llx synth repeats=%llu total=%llu %s\n",
+		       (unsigned long long)seq,
+		       (unsigned long long)rec[0],
+		       fid, ns, early, cpu,
+		       (unsigned long long)rec[2],
+		       (unsigned long long)rec[3],
+		       (unsigned long long)rec[4],
+		       name);
+		return;
+	}
 	printf("%5llu %12llu %08x %s%s cpu%u a1=%016llx r0=%016llx %s\n",
 	       (unsigned long long)seq,
 	       (unsigned long long)rec[0],
@@ -277,6 +327,18 @@ static int do_sec(struct cmd_tbl *cmdtp, int flag, int argc,
 		return sec_set_enabled(enable);
 	}
 
+	if (!strcmp(argv[1], "filter")) {
+		char *end;
+		u32 mask;
+
+		if (argc < 3)
+			return CMD_RET_USAGE;
+		mask = (u32)simple_strtoul(argv[2], &end, 0);
+		if (end == argv[2])
+			return CMD_RET_USAGE;
+		return sec_set_filter(mask);
+	}
+
 	if (!strcmp(argv[1], "ring")) {
 		int n = 16;
 		int filter = SEC_RING_ALL;
@@ -312,6 +374,8 @@ U_BOOT_CMD(sec, 4, 1, do_sec,
 	"sec on - enable tracing now and persist enabled=1\n"
 	"sec off - disable tracing now and persist enabled=0\n"
 	"sec toggle - flip the persistent config, apply immediately\n"
+	"sec filter <mask> - set SMC filter mask (live + persistent);\n"
+	"    bit3=PSCI skip, bit6=secure-world only\n"
 	"sec ring [n] [all|secure|normal] - dump early ring (all) then\n"
 	"    last n continuous-ring records (default 16), filtered by\n"
 	"    world: all (default), secure only, normal only"

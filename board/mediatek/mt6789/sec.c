@@ -101,18 +101,28 @@ int loki_sec_fw_gate(int enable)
 			    NULL, NULL, NULL);
 }
 
-int loki_sec_status(u32 *status, u64 *write_seq)
+int loki_sec_status_full(u32 *status, u64 *write_seq,
+			 u64 *early_seq, u64 *cont_seq)
 {
-	u64 seq = 0;
+	u64 seq = 0, eseq = 0, cseq = 0;
 	int rc = loki_sec_smc(LOKI_EL3_CMD_TRACE_STATUS, 0, 0, 0,
-			      &seq, NULL, NULL);
+			      &seq, &eseq, &cseq);
 	if (rc < 0)
 		return rc;
 	if (status)
 		*status = (u32)rc;
 	if (write_seq)
 		*write_seq = seq;
+	if (early_seq)
+		*early_seq = eseq;
+	if (cont_seq)
+		*cont_seq = cseq;
 	return 0;
+}
+
+int loki_sec_status(u32 *status, u64 *write_seq)
+{
+	return loki_sec_status_full(status, write_seq, NULL, NULL);
 }
 
 int loki_sec_ring_read(u64 off, u64 *buf, u32 len)
@@ -242,12 +252,16 @@ void loki_sec_boot_lock(void)
 
 int loki_sec_early_enable(void)
 {
+	struct loki_sec_cfg cfg;
+
 	if (!loki_sec_is_present()) {
 		log_warning("loki sec: hook not present\n");
 		return -ENODEV;
 	}
-	/* Loki sec now enables the tracer unconditionally at the first
-	 * MTK SiP SMC inside BL31 (before U-Boot), so there is nothing to
-	 * load or enable here. Keep this hook-point as a presence check. */
+	/* Loki sec enables the tracer unconditionally at the first MTK SiP
+	 * SMC inside BL31. Apply a persisted filter mask if the user saved
+	 * one (sec filter <mask>), otherwise keep the BL31 default. */
+	if (loki_sec_cfg_read(&cfg) == 0 && cfg.enabled)
+		(void)loki_sec_enable(cfg.filter_mask);
 	return 0;
 }

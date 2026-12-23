@@ -44,6 +44,8 @@ _Static_assert(__builtin_offsetof(struct loki_el3_state, boot_stage) == 0x38U,
 typedef int (*bl31_mmap_dyn_fn)(u64 base_pa, u64 base_va, u64 size, u32 attr);
 typedef int (*bl31_mmap_rm_fn)(u64 base_va, u64 size);
 typedef void (*loki_el3_ext_fn)(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags);
+typedef u32 (*loki_el3_ext_filter_fn)(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4);
+#define LOKI_EL3_INT_FLAG_ATTACHED_NO_RESET (1U << 17)
 
 static inline struct loki_el3_state *el3_state(void)
 {

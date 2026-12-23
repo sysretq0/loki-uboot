@@ -10,6 +10,7 @@
 #include "target_config.h"
 
 	.extern loki_el3_ext_dispatch
+	.extern loki_el3_ext_filter
 
 	.section .text.header, "ax"
 	.global _start
@@ -18,3 +19,4 @@ _start:
 	.word	LOKI_EL3_EXT_MAGIC		/* +0x04: "LK3X" magic */
 	.word	LOKI_EL3_ABI_VERSION		/* +0x08: ABI version */
 	.word	LOKI_EL3_EXT_CODE_SIZE		/* +0x0C: RX budget */
+	.quad	loki_el3_ext_filter		/* +0x10: Stage-1 hot-path filter */

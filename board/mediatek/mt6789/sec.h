@@ -72,6 +72,10 @@ int loki_sec_disable(void);
  * status bits, write_seq gets the total write count. */
 int loki_sec_status(u32 *status, u64 *write_seq);
 
+/* Full trace status: status bits plus write/early/continuous sequences. */
+int loki_sec_status_full(u32 *status, u64 *write_seq,
+			 u64 *early_seq, u64 *cont_seq);
+
 /* Read the persistent sec config from the `para` partition.
  * Returns 0 if a valid config was read, -ENOENT if none exists
  * (fresh partition), negative on error. */

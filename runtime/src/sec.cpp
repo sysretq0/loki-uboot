@@ -30,7 +30,9 @@
 
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <cerrno>
 #include <map>
 #include <tuple>
 #include <unistd.h>
@@ -58,12 +60,23 @@ struct RingHeader {
     uint32_t filter_mask = 0;
     uint32_t flags = 0;
     uint64_t boot_cntpct = 0;
+    uint32_t rsv_ext_magic = 0;
+    uint32_t rsv_ext_info = 0;
 
     bool valid(uint32_t max_capacity) const {
         return magic == LOKI_EL3_RING_MAGIC &&
                version == LOKI_EL3_RING_VERSION &&
                rec_size == LOKI_EL3_RING_REC_SIZE &&
                capacity >= 1U && capacity <= max_capacity;
+    }
+    bool has_stage2() const {
+        return rsv_ext_magic == LOKI_EL3_EXT_MAGIC;
+    }
+    bool stage2_no_reset() const {
+        return (rsv_ext_info & LOKI_EL3_RING_EXT_NO_RESET) != 0U;
+    }
+    uint32_t stage2_version() const {
+        return rsv_ext_info >> LOKI_EL3_RING_EXT_VERSION_SHIFT;
     }
 };
 
@@ -91,6 +104,9 @@ struct SmcRecord {
     bool is_pre_call() const {
         return (flags & LOKI_SMC_FLAG_PRE_CALL) != 0U;
     }
+    bool is_synthetic() const {
+        return (flags & LOKI_SMC_FLAG_SYNTHETIC) != 0U;
+    }
     bool untouched(unsigned idx) const {
         return (flags & (1U << (8U + idx))) != 0U;
     }
@@ -111,6 +127,8 @@ RingHeader parse_ring_header(const uint8_t* buf, size_t len) {
     h.filter_mask = rd_le32(buf + 24);
     h.flags = rd_le32(buf + 28);
     h.boot_cntpct = rd_le64(buf + 32);
+    h.rsv_ext_magic = rd_le32(buf + 40);
+    h.rsv_ext_info = rd_le32(buf + 44);
     return h;
 }
 
@@ -145,6 +163,17 @@ bool record_matches(const SmcRecord& rec, WorldFilter filter) {
 void print_record_compact(uint64_t seq, const SmcRecord& rec) {
     const char* ns = rec.is_normal_world() ? "N" : "S";
     const char* early = rec.is_early() ? "E" : " ";
+    if (rec.is_synthetic()) {
+        std::printf("%5llu %12llu %08x %s%s cpu%u a1=%016llx synth repeats=%llu total=%llu %s\n",
+                    static_cast<unsigned long long>(seq),
+                    static_cast<unsigned long long>(rec.cntpct),
+                    rec.fid, ns, early, static_cast<unsigned>(rec.cpu),
+                    static_cast<unsigned long long>(rec.a1),
+                    static_cast<unsigned long long>(rec.a2),
+                    static_cast<unsigned long long>(rec.a3),
+                    decode_smc_name(rec.fid).c_str());
+        return;
+    }
     std::printf("%5llu %12llu %08x %s%s cpu%u a1=%016llx r0=%016llx %s\n",
                 static_cast<unsigned long long>(seq),
                 static_cast<unsigned long long>(rec.cntpct),
@@ -159,7 +188,7 @@ void print_record_full(uint64_t seq, const SmcRecord& rec) {
         "seq=%llu cntpct=%llu fid=0x%08x svc=%s name=%s ns=%s early=%u "
         "cpu=%u flags=0x%04x pre=%u a1=0x%016llx a2=0x%016llx "
         "a3=0x%016llx a4=0x%016llx r0=0x%016llx r1=0x%016llx "
-        "r2=0x%016llx r3=0x%016llx untouched=0x%x\n",
+        "r2=0x%016llx r3=0x%016llx untouched=0x%x synthetic=%u\n",
         static_cast<unsigned long long>(seq),
         static_cast<unsigned long long>(rec.cntpct),
         rec.fid, smc_svc_name(rec.fid), decode_smc_name(rec.fid).c_str(),
@@ -173,7 +202,8 @@ void print_record_full(uint64_t seq, const SmcRecord& rec) {
         static_cast<unsigned long long>(rec.r1),
         static_cast<unsigned long long>(rec.r2),
         static_cast<unsigned long long>(rec.r3),
-        static_cast<unsigned>(rec.untouched_mask()));
+        static_cast<unsigned>(rec.untouched_mask()),
+        rec.is_synthetic() ? 1U : 0U);
 }
 
 void print_record(uint64_t seq, const SmcRecord& rec, bool full) {
@@ -365,6 +395,15 @@ int cmd_status(const RuntimeOpts& opts) {
             std::printf("  continuous ring: empty/inactive (magic=0x%08x)\n",
                         cont.magic);
         }
+        bool s2 = early.has_stage2() || cont.has_stage2();
+        if (s2) {
+            const RingHeader& h = early.has_stage2() ? early : cont;
+            std::printf("  stage-2: attached=%s no-reset=%s version=0x%x\n",
+                        "yes", h.stage2_no_reset() ? "yes" : "no",
+                        h.stage2_version());
+        } else {
+            std::printf("  stage-2: not attached (no header metadata)\n");
+        }
     }
 
     std::string dev;
@@ -425,7 +464,7 @@ int cmd_config_set(const RuntimeOpts& opts, uint32_t enabled) {
     std::vector<uint8_t> raw;
     if (read_para_slice(dev, kSecCfgOff, 24, raw, err)) {
         SecCfg cur = parse_sec_cfg(raw.data(), raw.size());
-        if (cur.valid && cur.filter_mask != 0) filter = cur.filter_mask;
+        if (cur.valid) filter = cur.filter_mask;
     }
     std::vector<uint8_t> blob = encode_sec_cfg(enabled, filter, 0);
     if (!write_para_slice(dev, kSecCfgOff, blob.data(), blob.size(), err)) {
@@ -449,6 +488,50 @@ int cmd_config_set(const RuntimeOpts& opts, uint32_t enabled) {
     return 0;
 }
 
+bool parse_u32_arg(const std::string& s, uint32_t& out) {
+    if (s.empty()) return false;
+    errno = 0;
+    char* end = nullptr;
+    unsigned long v = std::strtoul(s.c_str(), &end, 0);
+    if (errno != 0 || end == s.c_str() || *end != '\0' || v > 0xffffffffUL)
+        return false;
+    out = static_cast<uint32_t>(v);
+    return true;
+}
+
+int cmd_config_set_filter(const RuntimeOpts& opts, uint32_t mask) {
+    std::string dev, err;
+    if (!find_para_dev(opts.dev, dev, err)) {
+        std::fprintf(stderr, "[!] %s\n", err.c_str());
+        return 1;
+    }
+    uint32_t enabled = 1;
+    std::vector<uint8_t> raw;
+    if (read_para_slice(dev, kSecCfgOff, 24, raw, err)) {
+        SecCfg cur = parse_sec_cfg(raw.data(), raw.size());
+        (void)cur;
+    }
+    std::vector<uint8_t> blob = encode_sec_cfg(enabled, mask, 0);
+    if (!write_para_slice(dev, kSecCfgOff, blob.data(), blob.size(), err)) {
+        std::fprintf(stderr, "[!] %s\n", err.c_str());
+        return 1;
+    }
+    std::vector<uint8_t> rb;
+    if (!read_para_slice(dev, kSecCfgOff, 24, rb, err)) {
+        std::fprintf(stderr, "[!] Read-back failed: %s\n", err.c_str());
+        return 1;
+    }
+    SecCfg verify = parse_sec_cfg(rb.data(), rb.size());
+    if (!verify.valid || verify.filter_mask != mask) {
+        std::fprintf(stderr, "[!] Read-back verification failed!\n");
+        return 1;
+    }
+    std::printf("[+] Wrote `para` config: enabled=%u filter=0x%x "
+                "crc32=0x%08x (takes effect on next boot)\n",
+                enabled, mask, verify.crc32);
+    return 0;
+}
+
 struct DumpOpts {
     std::string file;
     WorldFilter filter = kWorldAll;
@@ -458,7 +541,71 @@ struct DumpOpts {
     bool full = false;
     bool summary = false;
     bool tail_explicit = false;
+    bool coverage = false;
 };
+
+int do_coverage(const RuntimeOpts& opts, const DumpOpts& dopts)
+{
+    std::vector<uint8_t> buf;
+    std::string err;
+    if (!load_ring(opts, dopts.file, buf, err)) {
+        std::fprintf(stderr, "[!] %s\n", err.c_str());
+        return 1;
+    }
+    std::vector<SmcRecord> early, cont;
+    uint64_t seq = 0;
+    if (!collect_ring(buf, 0, kEarlyCapacity, -1, kWorldAll, early, seq,
+                      err)) {
+        std::fprintf(stderr, "[!] Early ring: %s\n", err.c_str());
+        return 1;
+    }
+    if (!collect_ring(buf, kContOff, kContCapacity, -1, kWorldAll, cont,
+                      seq, err)) {
+        std::fprintf(stderr, "[!] Continuous ring: %s\n", err.c_str());
+        return 1;
+    }
+    struct Cov {
+        uint64_t count = 0;
+        uint64_t first_seq = 0;
+        bool first_early = true;
+    };
+    std::map<uint32_t, Cov> cov;
+    auto add = [&](const std::vector<SmcRecord>& rs, bool is_early) {
+        for (const SmcRecord& r : rs) {
+            auto it = cov.find(r.fid);
+            if (it == cov.end()) {
+                Cov c;
+                c.count = 1;
+                c.first_seq = r.seq;
+                c.first_early = is_early;
+                cov.emplace(r.fid, c);
+            } else {
+                it->second.count++;
+            }
+        }
+    };
+    add(early, true);
+    add(cont, false);
+    std::printf("sec: coverage (early+continuous, %zu distinct FIDs):\n",
+                cov.size());
+    size_t unknown = 0;
+    for (const auto& kv : cov) {
+        const uint32_t fid = kv.first;
+        const Cov& c = kv.second;
+        const std::string name = decode_smc_name(fid);
+        const bool known = name.rfind("SMC_0x", 0) != 0 &&
+                           name.rfind("TOS_FAST_0x", 0) != 0 &&
+                           name.rfind("TOS_YIELD_0x", 0) != 0;
+        if (!known) unknown++;
+        std::printf("fid=0x%08x name=%-45s known=%u count=%llu first=%s:%llu\n",
+                    fid, name.c_str(), known ? 1U : 0U,
+                    static_cast<unsigned long long>(c.count),
+                    c.first_early ? "early" : "cont",
+                    static_cast<unsigned long long>(c.first_seq));
+    }
+    std::printf("sec: coverage unknown FIDs: %zu\n", unknown);
+    return 0;
+}
 
 void print_ring_records(const char* name, const std::vector<SmcRecord>& recs,
                         const DumpOpts& dopts, bool early) {
@@ -505,8 +652,8 @@ int do_dump_once(const RuntimeOpts& opts, const DumpOpts& dopts) {
 }
 
 int do_dump_follow(const RuntimeOpts& opts, const DumpOpts& dopts) {
-    if (dopts.summary) {
-        std::fprintf(stderr, "[!] --summary cannot be combined with --follow\n");
+    if (dopts.summary || dopts.coverage) {
+        std::fprintf(stderr, "[!] --summary/--coverage cannot be combined with --follow\n");
         return 2;
     }
     if (!dopts.file.empty()) {
@@ -596,6 +743,8 @@ int cmd_smc_dump(const RuntimeOpts& opts, int argc, char** argv) {
             dopts.full = false;
         } else if (a == "--summary") {
             dopts.summary = true;
+        } else if (a == "--coverage") {
+            dopts.coverage = true;
         } else if (a == "--tail" && i + 1 < argc) {
             int64_t v = 0;
             if (!parse_i64(argv[++i], v) || v < 0) {
@@ -616,8 +765,10 @@ int cmd_smc_dump(const RuntimeOpts& opts, int argc, char** argv) {
             return 2;
         }
     }
-    if (dopts.summary && !dopts.tail_explicit)
+    if ((dopts.summary || dopts.coverage) && !dopts.tail_explicit)
         dopts.all = true;
+    if (dopts.coverage)
+        return do_coverage(opts, dopts);
     if (dopts.follow)
         return do_dump_follow(opts, dopts);
     return do_dump_once(opts, dopts);
@@ -661,8 +812,11 @@ void print_sec_help() {
         "  config show         Show the persistent sec config in `para`\n"
         "  config on           Enable sec persistently (writes `para`)\n"
         "  config off          Disable sec persistently (writes `para`)\n"
+        "  config filter <mask>  Set SMC filter mask persistently; bit3=PSCI\n"
+        "                      skip, bit6=secure-world only (takes effect next\n"
+        "                      boot via U-Boot or `sec filter` live)\n"
         "  smc dump [secure|normal] [--tail N] [--all] [--follow|-f]\n"
-        "           [--full|--compact] [--summary]\n"
+        "           [--full|--compact] [--summary] [--coverage]\n"
         "                      Dump the SMC ring: early ring (all records)\n"
         "                      then the continuous ring (last N, default 16).\n"
         "                      secure = normal-world flag clear only;\n"
@@ -672,6 +826,8 @@ void print_sec_help() {
         "                      compact. --summary groups by fid+a1 and lists\n"
         "                      distinct args/returns with counts (all\n"
         "                      continuous records unless --tail is set).\n"
+        "                      --coverage reports known/unknown FIDs with\n"
+        "                      first occurrence and total counts.\n"
         "                      --follow streams new records until Ctrl+C.\n"
         "  smc dump --file <PATH> [--tail N] [--all] [secure|normal]\n"
         "                      Dump a saved ring file instead of /dev/mem\n"
@@ -696,7 +852,7 @@ void print_smc_help() {
         "Usage: loki sec smc <dump|save> [ARGS]\n"
         "\n"
         "  dump [secure|normal|all] [--tail N] [--all] [--follow|-f]\n"
-        "       [--full|--compact] [--summary] [--file <PATH>]\n"
+        "       [--full|--compact] [--summary] [--coverage] [--file <PATH>]\n"
         "      Dump the SMC ring. Early ring first (all records),\n"
         "      then the continuous ring (last N, default 16).\n"
         "      --all dumps all continuous-ring records.\n"
@@ -704,6 +860,8 @@ void print_smc_help() {
         "      and returns r0..r3, plus untouched bitmask).\n"
         "      --summary groups by fid+a1 with distinct args/returns\n"
         "      and counts; defaults continuous to --all unless --tail.\n"
+        "      --coverage reports known/unknown FIDs with first\n"
+        "      occurrence and total counts.\n"
         "      --follow streams new records until Ctrl+C (live ring\n"
         "      only, not with --file).\n"
         "      --file reads a saved ring file instead of /dev/mem.\n"
@@ -733,6 +891,14 @@ int sec_main(int argc, char** argv, const RuntimeOpts& opts) {
         if (sub == "show" && argc == 2) return cmd_config_show(opts);
         if (sub == "on" && argc == 2) return cmd_config_set(opts, 1);
         if (sub == "off" && argc == 2) return cmd_config_set(opts, 0);
+        if (sub == "filter" && argc == 3) {
+            uint32_t mask = 0;
+            if (!parse_u32_arg(argv[2], mask)) {
+                std::fprintf(stderr, "[!] Bad filter mask: %s\n", argv[2]);
+                return 2;
+            }
+            return cmd_config_set_filter(opts, mask);
+        }
         std::fprintf(stderr, "[!] Unknown config subcommand: %s\n", sub.c_str());
         return 2;
     }

@@ -76,8 +76,12 @@ capacity, rec_size 80, write_seq, filter_mask, flags,
 boot_cntpct.
 
 Compact output is the default. `--full` prints one key=value
-line per record (all args and returns), and `--summary` groups
-by fid+a1 and lists distinct args/returns with counts.
+line per record (all args and returns), `--summary` groups by
+fid+a1 and lists distinct args/returns with counts, and
+`--coverage` lists every observed FID with known/unknown status,
+count and first occurrence. Stage-2 writes synthetic coalescing
+records with the `SYNTHETIC` flag; compact/full output marks them
+`synth repeats=N total=M` (a2=repeats, a3=total).
 
 Sec tracing is for timing: when SMCs happen, in what order.
 That is how firmware loading is debugged. The output format

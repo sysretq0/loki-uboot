@@ -37,10 +37,12 @@ before chainloading.
 
 Noise gate: Stage-1 drops Trustonic scheduler/relay SMCs
 (`MC_SMC_*`, `TBASE_SMC_FASTCALL_RETURN`) and the repeated
-`TBASE_SMC_FASTCALL_FIQFORWARD_CONFIG` call. Once the early ring freezes
-at kernel handoff, it also drops the high-volume kernel UFS, VCORE and
-SCP-DVFS polling/control SMCs. The early boot sequence stays complete in
-the early ring; continuous captures only the remaining signal.
+`TBASE_SMC_FASTCALL_FIQFORWARD_CONFIG` call. Once Stage-2 is loaded it
+takes over the hot-path filter; after the early ring freezes at kernel
+handoff it coalesces UFS, VCORE, SCP-DVFS, kernel CCCI, RNG, SCP control,
+TEE static secmem and IOMMU-secure calls by `(fid, a1)`. The first
+occurrence is logged, repeats are counted, and synthetic summary records
+are emitted. The early boot sequence stays complete in the early ring.
 
 ## What old Loki did (review)
 
@@ -307,6 +309,15 @@ Total: 512 KiB. Split into early and continuous.
    (cmd/loki_fw.c). Its sec toggle flips live tracing for
    this session only (TRACE_CTRL SMC, no para write). The
    ring is read with `sec ring` at the prompt.
+
+Stage-2 is also the hot-path filter callback (function pointer in
+the extension header at +0x10). It applies the filter mask, then
+after `early_frozen` coalesces the noisy target FIDs by `(fid, a1)`:
+first call logged normally, repeats dropped and counted, synthetic
+summary records written to the continuous ring on key changes and
+every 32 repeats. Stage-2 writes attachment metadata into the ring
+header `reserved[]` bytes so userspace can report attach/no-reset
+without issuing SMCs.
 
 ### What is NOT implemented now
 

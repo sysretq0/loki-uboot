@@ -253,31 +253,18 @@ void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
 	if (!st->trace_enabled || !st->ring_mapped)
 		return;
 
-	u32 fmask = st->filter_mask;
 	u32 fid32 = fid & 0xBFFFFFFFU;
-
-	/* Trustonic/secure-world scheduler relay traffic: high volume and
-	 * no new handler information once a few early records exist. */
-	if ((fid32 - 1U) <= 4U || fid32 == 0xB2000001U || fid32 == 0xB2000005U)
-		return;
-
-	/* Kernel-side polling floods after handoff. Keep the complete boot
-	 * sequence in the early ring, then suppress these in continuous. */
-	if (st->early_frozen &&
-	    (fid32 == LOKI_EL3_FID_KERNEL_UFS32 ||
-	     fid32 == LOKI_EL3_FID_VCORE32 ||
-	     fid32 == LOKI_EL3_FID_SCP_DVFS32))
-		return;
-
-	if ((fid32 >> 16) == 0x8200U) {
-		u32 lo = fid32 & 0xFFFFU;
-		u32 bit = (lo == (LOKI_EL3_FID_LPM32 & 0xFFFFU)) ? LOKI_TRACE_FILTER_SKIP_LPM :
-			  (lo == (LOKI_EL3_FID_DCM32 & 0xFFFFU)) ? LOKI_TRACE_FILTER_SKIP_DCM :
-			  (lo == (LOKI_EL3_FID_WDT32 & 0xFFFFU)) ? LOKI_TRACE_FILTER_SKIP_WDT : 0U;
-		if (fmask & bit)
-			return;
+	u32 ext_drop = 0U;
+	if (st->ext_entry != 0ULL) {
+		u64 fp = *(volatile u64 *)(st->ext_entry + LOKI_EL3_EXT_FILTER_OFF);
+		if (fp != 0ULL)
+			ext_drop = ((loki_el3_ext_filter_fn)fp)(fid, a1, a2, a3, a4);
+	} else if ((fid32 - 1U) <= 4U || fid32 == 0xB2000001U ||
+		   fid32 == 0xB2000005U) {
+		/* Minimal pre-Stage-2 fallback: Trustonic scheduler relay. */
+		ext_drop = 1U;
 	}
-	if ((fmask & LOKI_TRACE_FILTER_SKIP_PSCI) && ((fid32 >> 24) == 0x84U))
+	if (ext_drop != 0U)
 		return;
 
 	u32 kboot = ((fid32 == LOKI_EL3_FID_KERNEL_BOOT32) ||

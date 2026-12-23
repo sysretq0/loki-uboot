@@ -38,6 +38,9 @@
 #define LOKI_EL3_CMD_EXT_LOAD		9U	/* x2=byte_len */
 #define LOKI_EL3_CMD_LOCK_OS		10U	/* irreversible OS lockdown before Linux */
 
+/* Stage-2 extension header: function pointer at ext_base + 0x10. */
+#define LOKI_EL3_EXT_FILTER_OFF		0x10U
+
 /* Filter mask bits (x3 in TRACE_CTRL) */
 #define LOKI_TRACE_FILTER_SKIP_LPM	(1U << 0)
 #define LOKI_TRACE_FILTER_SKIP_DCM	(1U << 1)
@@ -45,6 +48,7 @@
 #define LOKI_TRACE_FILTER_SKIP_PSCI	(1U << 3)
 #define LOKI_TRACE_FILTER_SKIP_TOS	(1U << 4)
 #define LOKI_TRACE_FILTER_ONLY_TOS	(1U << 5)
+#define LOKI_TRACE_FILTER_ONLY_SECURE	(1U << 6)
 #define LOKI_TRACE_FILTER_DEFAULT	(LOKI_TRACE_FILTER_SKIP_LPM | \
 					 LOKI_TRACE_FILTER_SKIP_DCM | \
 					 LOKI_TRACE_FILTER_SKIP_WDT | \
@@ -60,12 +64,21 @@
 #define LOKI_EL3_ST_EARLY_FROZEN	(1U << 2)
 #define LOKI_EL3_ST_KERNEL_BOOTED	(1U << 3)
 #define LOKI_EL3_ST_EXT_LOADED		(1U << 4)
+#define LOKI_EL3_ST_ATTACHED_NO_RESET	(1U << 5)
+
+/* Ring-header reserved[] metadata written by Stage-2 when it attaches. */
+#define LOKI_EL3_RING_RSV_EXT_MAGIC	0U
+#define LOKI_EL3_RING_RSV_EXT_INFO	1U
+#define LOKI_EL3_RING_EXT_ATTACHED	(1U << 0)
+#define LOKI_EL3_RING_EXT_NO_RESET	(1U << 1)
+#define LOKI_EL3_RING_EXT_VERSION_SHIFT	16U
 
 /* Per-record flags in struct loki_smc_rec.flags */
 #define LOKI_SMC_FLAG_VALID		(1U << 0)
 #define LOKI_SMC_FLAG_OS_STAGE		(1U << 1)
 #define LOKI_SMC_FLAG_NORMAL_WORLD	(1U << 2)	/* 1 = normal world (NS), 0 = secure world */
 #define LOKI_SMC_FLAG_EARLY		(1U << 3)	/* record is in the early ring */
+#define LOKI_SMC_FLAG_SYNTHETIC		(1U << 4)	/* Stage-2 coalescing summary */
 #define LOKI_SMC_FLAG_PRE_CALL		(1U << 7)	/* logged before handler (no returns) */
 #define LOKI_SMC_FLAG_R0_UNTOUCHED	(1U << 8)	/* return register still holds input */
 #define LOKI_SMC_FLAG_R1_UNTOUCHED	(1U << 9)

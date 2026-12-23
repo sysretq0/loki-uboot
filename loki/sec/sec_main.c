@@ -19,6 +19,8 @@
 
 #define LOKI_EL3_INT_FLAG_DATA_MAPPED	(1U << 16)
 
+static int g_filter_last;
+
 extern char _bss_start[];
 extern char _bss_end[];
 
@@ -53,10 +55,259 @@ static int ensure_ext_data_mapped(struct loki_el3_state *st)
 	if (bss_len > (u64)LOKI_EL3_EXT_DATA_SIZE)
 		bss_len = (u64)LOKI_EL3_EXT_DATA_SIZE;
 	zero_bytes((volatile void *)_bss_start, (u32)bss_len);
+	g_filter_last = -1;
 	__asm__ volatile("dsb sy" ::: "memory");
 	st->flags |= LOKI_EL3_INT_FLAG_DATA_MAPPED;
 	__asm__ volatile("dmb sy" ::: "memory");
 	return 0;
+}
+
+/* ---- Stage-2 hot-path filter and coalescing table ---------------- */
+
+#define EXT_FILTER_TABLE_SIZE	128U
+#define EXT_COALESCE_EVERY	32U
+
+struct ext_filter_entry {
+	u32 fid;		/* masked fid32 key */
+	u32 used;
+	u64 a1;			/* key arg */
+	u32 raw_fid;		/* original raw FID for synthetic record */
+	u32 pad;
+	u64 total;		/* total calls seen for this key */
+	u64 pending;		/* suppressed calls since last summary */
+};
+
+static struct ext_filter_entry g_filter[EXT_FILTER_TABLE_SIZE];
+static volatile u32 g_filter_lock;
+
+static void ext_filter_lock(void)
+{
+	u32 tmp, stx;
+	do {
+		__asm__ volatile("ldaxr %w0, [%1]"
+				 : "=&r"(tmp) : "r"(&g_filter_lock) : "memory");
+		if (tmp == 0U) {
+			__asm__ volatile("stlxr %w0, %w1, [%2]"
+					 : "=&r"(stx) : "r"(1U),
+					   "r"(&g_filter_lock) : "memory");
+		} else {
+			stx = 1U;
+		}
+	} while (stx != 0U);
+}
+
+static void ext_filter_unlock(void)
+{
+	__asm__ volatile("stlr %w0, [%1]"
+			 :: "r"(0U), "r"(&g_filter_lock) : "memory");
+}
+
+static int ext_is_normal_world(void)
+{
+	u64 scr;
+	__asm__ volatile("mrs %0, scr_el3" : "=r"(scr));
+	return (scr & 1ULL) != 0ULL;
+}
+
+static u64 ext_atomic_inc_u64(volatile u64 *p)
+{
+	u64 old, newv;
+	u32 stx;
+	do {
+		__asm__ volatile("ldaxr %0, [%1]"
+				 : "=&r"(old) : "r"(p) : "memory");
+		newv = old + 1ULL;
+		__asm__ volatile("stlxr %w0, %w1, [%2]"
+				 : "=&r"(stx) : "r"(newv), "r"(p) : "memory");
+	} while (stx != 0U);
+	return old;
+}
+
+static void ext_write_synthetic(u32 raw_fid, u64 a1, u64 pending, u64 total)
+{
+	struct loki_el3_state *const st = el3_state();
+	if (!st->ring_mapped || !st->early_frozen || pending == 0ULL)
+		return;
+
+	u64 cseq = ext_atomic_inc_u64(&st->cont_seq);
+	u32 slot = (u32)(cseq % (u64)LOKI_EL3_CONT_CAPACITY);
+	struct loki_smc_rec *rec = (struct loki_smc_rec *)(u64)
+		((u64)LOKI_EL3_RING_PHYS + LOKI_EL3_CONT_OFF +
+		 LOKI_EL3_RING_HDR_SIZE +
+		 (u64)slot * LOKI_EL3_RING_REC_SIZE);
+	volatile struct loki_smc_ring_hdr *chdr =
+		(volatile struct loki_smc_ring_hdr *)(u64)
+		((u64)LOKI_EL3_RING_PHYS + LOKI_EL3_CONT_OFF);
+	u64 mpidr;
+	__asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+	u16 cpu = (u16)((mpidr & 0xFU) | (((mpidr >> 8) & 0xFU) << 4));
+
+	rec->cntpct = read_cntpct();
+	rec->fid = raw_fid;
+	rec->cpu = cpu;
+	rec->flags = (u16)(LOKI_SMC_FLAG_VALID | LOKI_SMC_FLAG_SYNTHETIC |
+			   LOKI_SMC_FLAG_OS_STAGE |
+			   LOKI_SMC_FLAG_RET_UNTOUCHED_MASK |
+			   (ext_is_normal_world() ? LOKI_SMC_FLAG_NORMAL_WORLD : 0U));
+	rec->a1 = a1;
+	rec->a2 = pending;
+	rec->a3 = total;
+	rec->a4 = 0ULL;
+	rec->r0 = 0ULL;
+	rec->r1 = 0ULL;
+	rec->r2 = 0ULL;
+	rec->r3 = 0ULL;
+	__asm__ volatile("dmb sy" ::: "memory");
+	if (cseq + 1ULL > chdr->write_seq)
+		chdr->write_seq = cseq + 1ULL;
+	(void)ext_atomic_inc_u64(&st->write_seq);
+	__asm__ volatile("dmb sy" ::: "memory");
+}
+
+static void ext_filter_reset(void)
+{
+	ext_filter_lock();
+	zero_bytes(g_filter, sizeof(g_filter));
+	g_filter_last = -1;
+	ext_filter_unlock();
+}
+
+static int ext_filter_is_target(u32 fid32)
+{
+	switch (fid32) {
+	case LOKI_EL3_FID_KERNEL_UFS32:
+	case LOKI_EL3_FID_VCORE32:
+	case LOKI_EL3_FID_SCP_DVFS32:
+	case LOKI_EL3_FID_KERNEL_CCCI32:
+	case LOKI_EL3_FID_LK_RND32:
+	case LOKI_EL3_FID_KERNEL_RND32:
+	case LOKI_EL3_FID_BL_SCP32:
+	case LOKI_EL3_FID_TINYSYS_SCP32:
+	case LOKI_EL3_FID_TEE_SECMEM32:
+	case LOKI_EL3_FID_IOMMU_SEC32:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static int ext_filter_base_drop(u32 fid32, u32 fmask)
+{
+	/* Trustonic scheduler/relay traffic never carries useful new ABI. */
+	if ((fid32 - 1U) <= 4U || fid32 == 0xB2000001U ||
+	    fid32 == 0xB2000005U)
+		return 1;
+	if ((fid32 >> 16) == 0x8200U) {
+		u32 lo = fid32 & 0xFFFFU;
+		u32 bit = (lo == (LOKI_EL3_FID_LPM32 & 0xFFFFU)) ?
+			  LOKI_TRACE_FILTER_SKIP_LPM :
+			  (lo == (LOKI_EL3_FID_DCM32 & 0xFFFFU)) ?
+			  LOKI_TRACE_FILTER_SKIP_DCM :
+			  (lo == (LOKI_EL3_FID_WDT32 & 0xFFFFU)) ?
+			  LOKI_TRACE_FILTER_SKIP_WDT : 0U;
+		if (fmask & bit)
+			return 1;
+	}
+	if ((fmask & LOKI_TRACE_FILTER_SKIP_PSCI) &&
+	    ((fid32 >> 24) == 0x84U))
+		return 1;
+	if ((fmask & LOKI_TRACE_FILTER_ONLY_SECURE) && ext_is_normal_world())
+		return 1;
+	if ((fmask & LOKI_TRACE_FILTER_SKIP_TOS) && !ext_is_normal_world())
+		return 1;
+	if ((fmask & LOKI_TRACE_FILTER_ONLY_TOS) && ext_is_normal_world())
+		return 1;
+	return 0;
+}
+
+/*
+ * Called by Stage-1 before writing a ring record. Returns 1 to drop the
+ * record, 0 to pass it through. After the early ring freezes, target FIDs
+ * are coalesced by (fid32, a1): the first call is logged normally, repeats
+ * are counted, and a synthetic summary record is written into the
+ * continuous ring on key changes and every EXT_COALESCE_EVERY repeats.
+ */
+u32 loki_el3_ext_filter(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4)
+{
+	struct loki_el3_state *const st = el3_state();
+	(void)a2;
+	(void)a3;
+	(void)a4;
+
+	if (ensure_ext_data_mapped(st) != 0)
+		return 0U;
+
+	u32 fid32 = fid & 0xBFFFFFFFU;
+	if (ext_filter_base_drop(fid32, st->filter_mask))
+		return 1U;
+	if (!st->early_frozen)
+		return 0U;
+
+	if (!ext_filter_is_target(fid32)) {
+		if (g_filter_last >= 0) {
+			ext_filter_lock();
+			struct ext_filter_entry *prev = &g_filter[g_filter_last];
+			if (prev->pending != 0ULL) {
+				ext_write_synthetic(prev->raw_fid, prev->a1,
+						    prev->pending, prev->total);
+				prev->pending = 0ULL;
+			}
+			g_filter_last = -1;
+			ext_filter_unlock();
+		}
+		return 0U;
+	}
+
+	ext_filter_lock();
+	int idx = -1;
+	for (u32 i = 0U; i < EXT_FILTER_TABLE_SIZE; i++) {
+		struct ext_filter_entry *e = &g_filter[i];
+		if (e->used && e->fid == fid32 && e->a1 == a1) {
+			idx = (int)i;
+			break;
+		}
+	}
+	if (idx < 0) {
+		for (u32 i = 0U; i < EXT_FILTER_TABLE_SIZE; i++) {
+			if (!g_filter[i].used) {
+				idx = (int)i;
+				g_filter[i].fid = fid32;
+				g_filter[i].raw_fid = fid;
+				g_filter[i].a1 = a1;
+				g_filter[i].total = 0ULL;
+				g_filter[i].pending = 0ULL;
+				g_filter[i].used = 1U;
+				break;
+			}
+		}
+		if (idx < 0) {
+			ext_filter_unlock();
+			return 0U;
+		}
+	}
+
+	if (g_filter_last >= 0 && g_filter_last != idx) {
+		struct ext_filter_entry *prev = &g_filter[g_filter_last];
+		if (prev->pending != 0ULL) {
+			ext_write_synthetic(prev->raw_fid, prev->a1,
+					    prev->pending, prev->total);
+			prev->pending = 0ULL;
+		}
+	}
+	g_filter_last = idx;
+	struct ext_filter_entry *e = &g_filter[idx];
+	e->total++;
+	if (e->total == 1ULL) {
+		ext_filter_unlock();
+		return 0U;	/* log first occurrence */
+	}
+	e->pending++;
+	if (e->pending >= (u64)EXT_COALESCE_EVERY) {
+		ext_write_synthetic(e->raw_fid, e->a1, e->pending, e->total);
+		e->pending = 0ULL;
+	}
+	ext_filter_unlock();
+	return 1U;
 }
 
 static void init_ring_hdr(volatile struct loki_smc_ring_hdr *hdr, u32 capacity)
@@ -110,14 +361,22 @@ static int loki_el3_ring_ensure_mapped(struct loki_el3_state *st, u64 ring_pa)
 		st->early_seq = ehdr->write_seq;
 		st->cont_seq = chdr->write_seq;
 	}
-	u32 pub_flags = st->flags & LOKI_EL3_FLAG_ALLOW_OS_CTRL;
-	ehdr->filter_mask = st->filter_mask;
-	chdr->filter_mask = st->filter_mask;
-	ehdr->flags = pub_flags;
-	chdr->flags = pub_flags;
-	__asm__ volatile("dmb sy" ::: "memory");
-	return 0;
-}
+		u32 pub_flags = st->flags & LOKI_EL3_FLAG_ALLOW_OS_CTRL;
+		ehdr->filter_mask = st->filter_mask;
+		chdr->filter_mask = st->filter_mask;
+		ehdr->flags = pub_flags;
+		chdr->flags = pub_flags;
+		u32 attach = (LOKI_EL3_ABI_VERSION << LOKI_EL3_RING_EXT_VERSION_SHIFT) |
+			     LOKI_EL3_RING_EXT_ATTACHED;
+		if (st->flags & LOKI_EL3_INT_FLAG_ATTACHED_NO_RESET)
+			attach |= LOKI_EL3_RING_EXT_NO_RESET;
+		ehdr->reserved[LOKI_EL3_RING_RSV_EXT_MAGIC] = LOKI_EL3_EXT_MAGIC;
+		ehdr->reserved[LOKI_EL3_RING_RSV_EXT_INFO] = attach;
+		chdr->reserved[LOKI_EL3_RING_RSV_EXT_MAGIC] = LOKI_EL3_EXT_MAGIC;
+		chdr->reserved[LOKI_EL3_RING_RSV_EXT_INFO] = attach;
+		__asm__ volatile("dmb sy" ::: "memory");
+		return 0;
+	}
 
 static int allow_trace_ctrl(struct loki_el3_state *st)
 {
@@ -145,48 +404,57 @@ void loki_el3_ext_dispatch(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags)
 		return;
 	}
 
-	if (c == LOKI_EL3_CMD_TRACE_STATUS) {
-		out[0] = (u64)(st->trace_enabled |
-			       (st->ring_mapped << 1) |
-			       (st->early_frozen << 2) |
-			       ((u32)is_kernel_booted() << 3) |
-			       LOKI_EL3_ST_EXT_LOADED);
-		if (st->ring_mapped) {
-			out[1] = st->write_seq;
-			out[2] = st->early_seq;
-			out[3] = st->cont_seq;
-		} else {
-			out[1] = 0ULL;
-			out[2] = ring_pa;
-			out[3] = ((u64)st->map_err << 32) | (u64)st->filter_mask;
+		if (c == LOKI_EL3_CMD_TRACE_STATUS) {
+			out[0] = (u64)(st->trace_enabled |
+				       (st->ring_mapped << 1) |
+				       (st->early_frozen << 2) |
+				       ((u32)is_kernel_booted() << 3) |
+				       LOKI_EL3_ST_EXT_LOADED |
+				       ((st->flags & LOKI_EL3_INT_FLAG_ATTACHED_NO_RESET) ?
+					LOKI_EL3_ST_ATTACHED_NO_RESET : 0U));
+			if (st->ring_mapped) {
+				out[1] = st->write_seq;
+				out[2] = st->early_seq;
+				out[3] = st->cont_seq;
+			} else {
+				out[1] = 0ULL;
+				out[2] = ring_pa;
+				out[3] = ((u64)st->map_err << 32) | (u64)st->filter_mask;
+			}
+			return;
 		}
-		return;
-	}
 
-	if (c == LOKI_EL3_CMD_TRACE_CTRL) {
-		if (!allow_trace_ctrl(st)) {
-			rc = LOKI_EL3_ERR_DENIED;
+		if (c == LOKI_EL3_CMD_TRACE_CTRL) {
+			if (!allow_trace_ctrl(st)) {
+				rc = LOKI_EL3_ERR_DENIED;
+				goto out_rc;
+			}
+			u32 enable = (a1 != 0ULL);
+			u32 reset = ((u32)a3 & LOKI_EL3_FLAG_RESET_RING) ? 1U : 0U;
+			st->filter_mask = (u32)a2;
+			st->flags = (st->flags & ~LOKI_EL3_FLAG_ALLOW_OS_CTRL) |
+				    ((u32)a3 & LOKI_EL3_FLAG_ALLOW_OS_CTRL);
+			if (enable) {
+				if (reset && st->ring_mapped) {
+					volatile struct loki_smc_ring_hdr *ehdr =
+						(volatile struct loki_smc_ring_hdr *)ring_pa;
+					ehdr->magic = 0U;
+					st->flags &= ~LOKI_EL3_INT_FLAG_ATTACHED_NO_RESET;
+					ext_filter_reset();
+				} else if (st->ring_mapped) {
+					/* Stub loads Stage-2 after Stage-1 auto-init; attach
+					 * without RESET_RING must report it kept early seq. */
+					st->flags |= LOKI_EL3_INT_FLAG_ATTACHED_NO_RESET;
+				}
+				rc = loki_el3_ring_ensure_mapped(st, ring_pa);
+				if (rc != 0)
+					goto out_rc;
+			}
+			__asm__ volatile("dmb sy" ::: "memory");
+			st->trace_enabled = enable;
+			out[1] = ring_pa;
 			goto out_rc;
 		}
-		u32 enable = (a1 != 0ULL);
-		st->filter_mask = (u32)a2;
-		st->flags = (st->flags & ~LOKI_EL3_FLAG_ALLOW_OS_CTRL) |
-			    ((u32)a3 & LOKI_EL3_FLAG_ALLOW_OS_CTRL);
-		if (enable) {
-			if (((u32)a3 & LOKI_EL3_FLAG_RESET_RING) && st->ring_mapped) {
-				volatile struct loki_smc_ring_hdr *ehdr =
-					(volatile struct loki_smc_ring_hdr *)ring_pa;
-				ehdr->magic = 0U;
-			}
-			rc = loki_el3_ring_ensure_mapped(st, ring_pa);
-			if (rc != 0)
-				goto out_rc;
-		}
-		__asm__ volatile("dmb sy" ::: "memory");
-		st->trace_enabled = enable;
-		out[1] = ring_pa;
-		goto out_rc;
-	}
 
 	if (c == LOKI_EL3_CMD_READ_RING) {
 		if (is_kernel_booted()) {
