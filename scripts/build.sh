@@ -76,15 +76,21 @@ for tool in bison flex bc dtc python3; do
     }
 done
 
+DEFCONFIG="${DEFCONFIG:-mt6789_advan_x1_defconfig}"
 mkdir -p "$OUT"
-echo "== Configuring mt6789_advan_x1_defconfig =="
-make -C "$REPO" O="$OUT" mt6789_advan_x1_defconfig
+echo "== Configuring $DEFCONFIG =="
+make -C "$REPO" O="$OUT" "$DEFCONFIG"
 
 echo "== Building u-boot.bin (-j$JOBS) =="
 make -C "$REPO" O="$OUT" -j"$JOBS"
 
+STUB_CFLAGS=""
+if grep -q '^CONFIG_LOKI_BOOT_MODE="menu"' "$OUT/.config" 2>/dev/null; then
+    STUB_CFLAGS="$STUB_CFLAGS -DLOKI_BOOT_MODE_MENU"
+fi
 echo "== Building loader stub =="
-make -C "$REPO/loki/stub" CROSS_COMPILE="$CROSS_COMPILE" BUILD_DIR="$OUT"
+make -C "$REPO/loki/stub" CROSS_COMPILE="$CROSS_COMPILE" BUILD_DIR="$OUT" \
+    EXTRA_CFLAGS="$STUB_CFLAGS"
 
 # Loki sec is compile-time gated (CONFIG_LOKI_SEC in the U-Boot
 # .config, written by the defconfig step above). When it is not
@@ -136,10 +142,14 @@ if [ "$SEC_ENABLED" = 1 ]; then
     SEC_CAVE_ARGS=(--sec-cave "$OUT/sec/bl2_ext_cave.bin" --sec-bin "$OUT/sec/el3_ext.bin")
 fi
 PACKED="$OUT/lk_loki.img"
+PACK_EXTRA_ARGS=()
+if grep -q '^CONFIG_LOKI_NO_DISPLAY=y' "$OUT/.config" 2>/dev/null; then
+    PACK_EXTRA_ARGS+=(--no-display-init)
+fi
 echo "== Packing $PACKED =="
 python3 "$REPO/scripts/loki-tools/pack.py" --board "$BOARD" \
     --stock "$STOCK" --out "$PACKED" --uboot "$UBOOT_BIN" --stub "$OUT/loki-stub.bin" \
-    "${SEC_CAVE_ARGS[@]}"
+    "${SEC_CAVE_ARGS[@]}" "${PACK_EXTRA_ARGS[@]}"
 
 if [ "$MODE" = "verify" ]; then
     echo "== Verifying $PACKED =="

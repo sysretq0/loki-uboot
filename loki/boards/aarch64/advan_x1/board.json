@@ -154,5 +154,22 @@
     "ext_rw_mt_attr": "0x0A",
     "stage_max_size": 262144,
     "uboot_phys_base": "0x60000000"
+  },
+  "no_display": {
+    "_note": "Skip stock LK display/bootlogo init before the hook. Both functions are patched at entry to return 0; bytes are checked fail-closed against lk_v5.img.",
+    "patches": [
+      {
+        "name": "disp_sw_init",
+        "va": "0xFFFF000050F4098C",
+        "stock_hex": "ff0301d1fd7b01a9",
+        "patch_hex": "00008052c0035fd6"
+      },
+      {
+        "name": "drv_video_init",
+        "va": "0xFFFF000050F33C30",
+        "stock_hex": "fd7bbea9f44f01a9",
+        "patch_hex": "00008052c0035fd6"
+      }
+    ]
   }
 }

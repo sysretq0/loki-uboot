@@ -28,7 +28,11 @@ struct loki_config loki_config_load(void)
 {
 	struct loki_config cfg;
 
+#ifdef LOKI_BOOT_MODE_MENU
+	cfg.mode = LOKI_MODE_MENU;
+#else
 	cfg.mode = LOKI_MODE_STEALTH;
+#endif
 	cfg.key_combination = LOKI_BOARD_DEFAULT_KEY_COMBINATION;
 	cfg.sec_on = false;
 	cfg.hyp_on = false;

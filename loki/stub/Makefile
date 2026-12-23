@@ -43,6 +43,7 @@ CFLAGS := -nostdlib -ffreestanding -fno-builtin -fno-pie -fno-pic -O2 \
 	  -Wall -Wextra -Werror -mgeneral-regs-only -mstrict-align \
 	  -ffunction-sections -fdata-sections \
 	  -I. -I../include -I../boards/aarch64/advan_x1
+CFLAGS += $(EXTRA_CFLAGS)
 
 SRCS_C := stub.c storage.c ../entry.c ../config.c ../keypad.c ../uart.c
 SRCS_S := entry.S

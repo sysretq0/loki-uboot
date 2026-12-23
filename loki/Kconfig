@@ -22,7 +22,8 @@ config LOKI_BOOT_MODE
 	help
 	  Only "stealth" or "menu". Stealth boots straight to the
 	  system unless the configured key combination is held.
-	  Menu always enters the menu.
+	  Menu always enters U-Boot unconditionally; with a direct
+	  Mainline BOOTCOMMAND this is a passthrough build.
 
 config LOKI_HOOK
 	string "Loki stock LK hook site"
@@ -47,6 +48,14 @@ config LOKI_PAYLOAD_NAME
 	  That subpartition is U-Boot itself. The menu is U-Boot,
 	  so there is no separate payload to chainload from a
 	  Loki menu. U-Boot's own bootmenu chooses what to boot.
+
+config LOKI_NO_DISPLAY
+	bool "Skip stock LK display and bootlogo init"
+	default n
+	help
+	  Patch stock LK disp_sw_init() and drv_video_init() to return
+	  immediately, before the hook. Use with CONFIG_VIDEO=n and an
+	  unconditional boot mode when the kernel owns display init.
 
 config LOKI_FW_SCP
 	bool "Load SCP firmware in U-Boot"

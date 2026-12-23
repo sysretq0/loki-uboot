@@ -91,6 +91,46 @@ def el3_values(data):
             parse_int(el3["stock_target_offset"]))
 
 
+def no_display_values(data):
+    nd = data.get("no_display") or {}
+    patches = nd.get("patches")
+    if not patches:
+        raise PackError("board.json is missing no_display.patches")
+    out = []
+    for item in patches:
+        for k in ("name", "va", "stock_hex", "patch_hex"):
+            if k not in item:
+                raise PackError("board.json no_display patch missing %s" % k)
+        va = parse_int(item["va"])
+        off = va - LK_LOAD_VA
+        stock_b = bytes.fromhex(item["stock_hex"])
+        repl = bytes.fromhex(item["patch_hex"])
+        if len(stock_b) != len(repl) or not stock_b:
+            raise PackError("no_display patch %s stock/patch length mismatch"
+                            % item["name"])
+        out.append((item["name"], off, stock_b, repl))
+    return out
+
+
+def apply_no_display(stock, data):
+    lk_sp = stock.find_subpartition("lk")
+    if lk_sp is None:
+        raise PackError("no-display patch needs a stock 'lk' subpartition")
+    buf = bytearray(lk_sp.data)
+    for name, off, stock_b, repl in no_display_values(data):
+        if off < 0 or off + len(stock_b) > len(buf):
+            raise PackError("no-display patch %s outside 'lk'" % name)
+        cur = bytes(buf[off:off + len(stock_b)])
+        if cur != stock_b:
+            raise PackError("no-display patch %s stock bytes mismatch at 0x%x: "
+                            "expected %s, got %s; refusing to patch"
+                            % (name, off, stock_b.hex(), cur.hex()))
+        buf[off:off + len(repl)] = repl
+    lk_sp.data = bytes(buf)
+    print("pack.py: no-display patches applied (%s)"
+          % ", ".join(p[0] for p in no_display_values(data)))
+
+
 def inject_bl2_ext_hook(stock, cave_raw, data):
     """Inject the EL3 cave patcher into bl2_ext and patch hook -> cave.
 
@@ -190,7 +230,7 @@ def make_loki_subpart(raw_payload, build_id, maddr=0, name=mkimg.LOKI_SUBPART_NA
 
 def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
          allow_no_cert=False, allow_no_patches=False, stub_path=None,
-         sec_cave_path=None, sec_bin_path=None):
+         sec_cave_path=None, sec_bin_path=None, no_display=False):
     data = load_board(board)
     container_size = parse_int(data["container_size"])
 
@@ -248,6 +288,9 @@ def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
                         % mkimg.LOKI_SEC_SUBPART_NAME)
     if stock.find_subpartition("lk") is None:
         raise PackError("stock container needs a 'lk' subpartition")
+
+    if no_display:
+        apply_no_display(stock, data)
 
     # Loader stub, ported from loki-bootloader _inject_lk_hook.
     # Inject the stub into the LK cave, then patch the hook.
@@ -426,6 +469,17 @@ def verify(board, path):
     print("verify: hook OK (bl 0x%X -> cave 0x%X, stub present)"
           % (hook_caller, hook_cave))
 
+    nd_patched = []
+    for name, off, stock_b, repl in no_display_values(data):
+        cur = bytes(lk_sp.data[off:off + len(stock_b)])
+        if cur == repl:
+            nd_patched.append(name)
+        elif cur != stock_b:
+            raise PackError("verify: no-display site %s has unexpected bytes "
+                            "at 0x%x (got %s)" % (name, off, cur.hex()))
+    if nd_patched:
+        print("verify: no-display OK (patched: %s)" % ", ".join(nd_patched))
+
     # EL3 hook check: bl2_ext must branch to the cave at the hook
     # offset, and the cave must start with the bl2_ext hook entry
     # (`stp x29, x30, [sp, #-32]!`, opcode 0xa9be7bfd). If the image
@@ -482,6 +536,8 @@ def main(argv=None):
     ap.add_argument("--stub", help="loki-stub.bin to inject into the LK cave")
     ap.add_argument("--sec-cave", help="bl2_ext_cave.bin to inject into bl2_ext (EL3 hook)")
     ap.add_argument("--sec-bin", help="el3_ext.bin to pack as the 'loki_sec' subpartition")
+    ap.add_argument("--no-display-init", action="store_true",
+                    help="patch stock LK display/bootlogo init to return early")
     ap.add_argument("--verify", metavar="FILE", help="verify a packed container")
     ap.add_argument("--strict-sha", action="store_true",
                     help="verify stock SHA-256 matches board.json")
@@ -503,7 +559,8 @@ def main(argv=None):
              allow_no_patches=args.allow_no_patches,
              stub_path=args.stub,
              sec_cave_path=args.sec_cave,
-             sec_bin_path=args.sec_bin)
+             sec_bin_path=args.sec_bin,
+             no_display=args.no_display_init)
         return 0
     except (PackError, MkimgError, patches.PatchVerificationError,
             cert2.Cert2VerificationError) as e:

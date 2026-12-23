@@ -40,13 +40,13 @@ int loki_entry(void)
 	/* Entry config: compile-time defaults. */
 	cfg = loki_config_load();
 
-	/* Hardware key only, with LK detect_key, once. */
-	key_held = loki_key_held(cfg.key_combination);
-
 	if (cfg.mode == LOKI_MODE_MENU) {
-		loki_uart_puts("loki: menu mode, entering U-Boot\n");
+		loki_uart_puts("loki: always-enter mode, entering U-Boot\n");
 		return LOKI_ENTER_UBOOT;
 	}
+
+	/* Hardware key only, with LK detect_key, once. */
+	key_held = loki_key_held(cfg.key_combination);
 
 	/* Stealth: no key, no menu. Return to stock LK. */
 	if (!key_held) {
