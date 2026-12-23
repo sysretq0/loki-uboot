@@ -206,8 +206,6 @@ void loki_el3_ctrl_dispatch(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags
 				}
 				if (r2 == 0)
 					(void)el3_mmap_rm_region(a1, msz);
-				if (r1 == 0)
-					(void)el3_mmap_rm_region(a2, msz);
 			}
 			goto out_rc;
 		}
@@ -244,9 +242,10 @@ out_rc:
 
 #ifdef LOKI_EL3_UNIV_SMC_TAP
 void loki_el3_log_smc_ex(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
-			 u64 r0, u64 r1, u64 caller_flags)
+			 const u64 *ret, u64 caller_flags)
 #else
-void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4, u64 r0, u64 r1)
+void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
+		      const u64 *ret)
 #endif
 {
 	struct loki_el3_state *const st = el3_state();
@@ -287,12 +286,30 @@ void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4, u64 r0, u64 r1)
 	u64 mpidr;
 	__asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
 	u32 cpu = (u32)((mpidr & 0xFU) | (((mpidr >> 8) & 0xFU) << 4));
-	u32 rfl = LOKI_SMC_FLAG_VALID | (is_kernel_booted() ? LOKI_SMC_FLAG_OS_STAGE : 0U);
+	u64 r0 = 0ULL, r1 = 0ULL, r2 = 0ULL, r3 = 0ULL;
+	u32 ret_untouched = LOKI_SMC_FLAG_RET_UNTOUCHED_MASK;
+	if (ret != 0) {
+		r0 = ret[0];
+		r1 = ret[1];
+		r2 = ret[2];
+		r3 = ret[3];
+		ret_untouched = 0U;
+		if (r0 == (u64)fid)
+			ret_untouched |= LOKI_SMC_FLAG_R0_UNTOUCHED;
+		if (r1 == a1)
+			ret_untouched |= LOKI_SMC_FLAG_R1_UNTOUCHED;
+		if (r2 == a2)
+			ret_untouched |= LOKI_SMC_FLAG_R2_UNTOUCHED;
+		if (r3 == a3)
+			ret_untouched |= LOKI_SMC_FLAG_R3_UNTOUCHED;
+	}
+	u32 rfl = LOKI_SMC_FLAG_VALID | ret_untouched |
+		  (st->early_frozen ? LOKI_SMC_FLAG_OS_STAGE : 0U);
 #ifdef LOKI_EL3_UNIV_SMC_TAP
 	if (caller_flags & 1U)
 		rfl |= LOKI_SMC_FLAG_NORMAL_WORLD;
 	if (caller_flags & 0x100U)
-		rfl |= (1U << 7);	/* pre-call marker */
+		rfl |= LOKI_SMC_FLAG_PRE_CALL;
 #else
 	if (is_normal_world())
 		rfl |= LOKI_SMC_FLAG_NORMAL_WORLD;
@@ -305,16 +322,21 @@ void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4, u64 r0, u64 r1)
 		if (eseq < (u64)LOKI_EL3_EARLY_CAPACITY) {
 			volatile struct loki_smc_ring_hdr *ehdr =
 				(volatile struct loki_smc_ring_hdr *)rbase;
-			volatile u64 *rec = (volatile u64 *)(rbase + LOKI_EL3_RING_HDR_SIZE +
-							     (eseq << 6));
-			rec[0] = read_cntpct();
-			rec[1] = (u64)fid | ((u64)cpu << 32) | ((u64)(rfl | LOKI_SMC_FLAG_EARLY) << 48);
-			rec[2] = a1;
-			rec[3] = a2;
-			rec[4] = a3;
-			rec[5] = a4;
-			rec[6] = r0;
-			rec[7] = r1;
+			struct loki_smc_rec *rec = (struct loki_smc_rec *)
+				(rbase + LOKI_EL3_RING_HDR_SIZE +
+				 eseq * LOKI_EL3_RING_REC_SIZE);
+			rec->cntpct = read_cntpct();
+			rec->fid = fid;
+			rec->cpu = (u16)cpu;
+			rec->flags = (u16)(rfl | LOKI_SMC_FLAG_EARLY);
+			rec->a1 = a1;
+			rec->a2 = a2;
+			rec->a3 = a3;
+			rec->a4 = a4;
+			rec->r0 = r0;
+			rec->r1 = r1;
+			rec->r2 = r2;
+			rec->r3 = r3;
 			__asm__ volatile("dmb sy" ::: "memory");
 			if (eseq + 1ULL > ehdr->write_seq)
 				ehdr->write_seq = eseq + 1ULL;
@@ -328,17 +350,21 @@ void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4, u64 r0, u64 r1)
 		u32 slot = (u32)(cseq % (u64)LOKI_EL3_CONT_CAPACITY);
 		volatile struct loki_smc_ring_hdr *chdr =
 			(volatile struct loki_smc_ring_hdr *)(rbase + LOKI_EL3_CONT_OFF);
-		volatile u64 *rec = (volatile u64 *)(rbase + LOKI_EL3_CONT_OFF +
-						     LOKI_EL3_RING_HDR_SIZE +
-						     ((u64)slot << 6));
-		rec[0] = read_cntpct();
-		rec[1] = (u64)fid | ((u64)cpu << 32) | ((u64)rfl << 48);
-		rec[2] = a1;
-		rec[3] = a2;
-		rec[4] = a3;
-		rec[5] = a4;
-		rec[6] = r0;
-		rec[7] = r1;
+		struct loki_smc_rec *rec = (struct loki_smc_rec *)
+			(rbase + LOKI_EL3_CONT_OFF + LOKI_EL3_RING_HDR_SIZE +
+			 (u64)slot * LOKI_EL3_RING_REC_SIZE);
+		rec->cntpct = read_cntpct();
+		rec->fid = fid;
+		rec->cpu = (u16)cpu;
+		rec->flags = (u16)rfl;
+		rec->a1 = a1;
+		rec->a2 = a2;
+		rec->a3 = a3;
+		rec->a4 = a4;
+		rec->r0 = r0;
+		rec->r1 = r1;
+		rec->r2 = r2;
+		rec->r3 = r3;
 		__asm__ volatile("dmb sy" ::: "memory");
 		if (cseq + 1ULL > chdr->write_seq)
 			chdr->write_seq = cseq + 1ULL;

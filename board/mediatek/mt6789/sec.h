@@ -30,11 +30,13 @@
 /* Ring geometry. Must match the EL3 hook. */
 #define LOKI_SEC_RING_PHYS		0xBFF40000ULL
 #define LOKI_SEC_RING_SIZE		0x00080000U	/* 512 KiB */
+#define LOKI_SEC_RING_VERSION		2U
+#define LOKI_SEC_RING_REC_SIZE		80U		/* r0..r3 */
 #define LOKI_SEC_EARLY_SIZE		0x00010000U	/* 64 KiB */
-#define LOKI_SEC_EARLY_CAPACITY		((LOKI_SEC_EARLY_SIZE - 64U) / 64U)
+#define LOKI_SEC_EARLY_CAPACITY		((LOKI_SEC_EARLY_SIZE - 64U) / LOKI_SEC_RING_REC_SIZE)
 #define LOKI_SEC_CONT_OFF		LOKI_SEC_EARLY_SIZE
 #define LOKI_SEC_CONT_SIZE		(LOKI_SEC_RING_SIZE - LOKI_SEC_EARLY_SIZE)
-#define LOKI_SEC_CONT_CAPACITY		((LOKI_SEC_CONT_SIZE - 64U) / 64U)
+#define LOKI_SEC_CONT_CAPACITY		((LOKI_SEC_CONT_SIZE - 64U) / LOKI_SEC_RING_REC_SIZE)
 
 /* Default SMC filter: skip the noisy LPM, DCM, WDT and PSCI SMCs. Single
  * source of truth: board sec.c, cmd/sec.c, and cmd/loki_fw.c all

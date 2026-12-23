@@ -66,12 +66,18 @@
 #define LOKI_SMC_FLAG_OS_STAGE		(1U << 1)
 #define LOKI_SMC_FLAG_NORMAL_WORLD	(1U << 2)	/* 1 = normal world (NS), 0 = secure world */
 #define LOKI_SMC_FLAG_EARLY		(1U << 3)	/* record is in the early ring */
+#define LOKI_SMC_FLAG_PRE_CALL		(1U << 7)	/* logged before handler (no returns) */
+#define LOKI_SMC_FLAG_R0_UNTOUCHED	(1U << 8)	/* return register still holds input */
+#define LOKI_SMC_FLAG_R1_UNTOUCHED	(1U << 9)
+#define LOKI_SMC_FLAG_R2_UNTOUCHED	(1U << 10)
+#define LOKI_SMC_FLAG_R3_UNTOUCHED	(1U << 11)
+#define LOKI_SMC_FLAG_RET_UNTOUCHED_MASK	(0xFU << 8)
 
 /* SMC trace ring ("SMCL") */
 #define LOKI_EL3_RING_MAGIC		0x4C434D53U	/* "SMCL" */
-#define LOKI_EL3_RING_VERSION		1U
+#define LOKI_EL3_RING_VERSION		2U		/* v2: 80-byte records (r0..r3) */
 #define LOKI_EL3_RING_HDR_SIZE		64U
-#define LOKI_EL3_RING_REC_SIZE		64U
+#define LOKI_EL3_RING_REC_SIZE		80U
 
 /* Ring layout: 512 KiB total (64 KiB early + 448 KiB continuous) */
 #define LOKI_EL3_RING_SIZE		0x00080000U	/* 512 KiB total */
@@ -112,9 +118,11 @@ struct loki_smc_rec {
 	uint64_t a4;
 	uint64_t r0;
 	uint64_t r1;
+	uint64_t r2;
+	uint64_t r3;
 };
 _Static_assert(sizeof(struct loki_smc_rec) == LOKI_EL3_RING_REC_SIZE,
-	       "loki_smc_rec must be 64 B");
+	       "loki_smc_rec must be 80 B");
 
 #endif /* !__ASSEMBLER__ */
 #endif /* LOKI_SEC_EL3_ABI_H */

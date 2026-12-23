@@ -100,10 +100,10 @@ static int do_sec_status(void)
 	return CMD_RET_SUCCESS;
 }
 
-/* Read one 64-byte record from the ring at byte offset off. */
+/* Read one record from the ring at byte offset off. */
 static int sec_read_rec(u64 off, u64 *rec)
 {
-	return loki_sec_ring_read(off, rec, 64);
+	return loki_sec_ring_read(off, rec, LOKI_SEC_RING_REC_SIZE);
 }
 
 static void sec_print_rec(u64 seq, const u64 *rec)
@@ -152,8 +152,8 @@ static int sec_rec_matches(const u64 *rec, int filter)
 static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
 			 int n, int filter)
 {
-	u64 hdr[8];
-	u64 rec[8];
+	u64 hdr[10];
+	u64 rec[10];
 	u64 write_seq, start, seq;
 	int ret;
 
@@ -167,7 +167,7 @@ static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
 		       name, (u32)hdr[0]);
 		return CMD_RET_FAILURE;
 	}
-	write_seq = hdr[4];	/* write_seq */
+	write_seq = hdr[2];	/* write_seq (hdr[1] = capacity|rec_size) */
 	if (write_seq == 0) {
 		printf("sec: %s ring empty\n", name);
 		return CMD_RET_SUCCESS;
@@ -184,7 +184,7 @@ static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
 		printf("seq      cntpct       fid      NS  cpu  a1                 r0                 name\n");
 		for (seq = start; seq < write_seq; seq++) {
 			u64 slot = seq % capacity;
-			u64 off = base_off + 64U + slot * 64U;
+			u64 off = base_off + 64U + slot * LOKI_SEC_RING_REC_SIZE;
 			ret = sec_read_rec(off, rec);
 			if (ret) {
 				printf("sec: read %s record %llu failed: %d\n",
@@ -206,7 +206,7 @@ static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
 
 		for (seq = write_seq; seq > start && count < n; seq--) {
 			u64 slot = (seq - 1) % capacity;
-			u64 off = base_off + 64U + slot * 64U;
+			u64 off = base_off + 64U + slot * LOKI_SEC_RING_REC_SIZE;
 			ret = sec_read_rec(off, rec);
 			if (ret) {
 				printf("sec: read %s record %llu failed: %d\n",
@@ -225,7 +225,7 @@ static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
 		printf("seq      cntpct       fid      NS  cpu  a1                 r0                 name\n");
 		for (i = count - 1; i >= 0; i--) {
 			u64 slot = seqs[i] % capacity;
-			u64 off = base_off + 64U + slot * 64U;
+			u64 off = base_off + 64U + slot * LOKI_SEC_RING_REC_SIZE;
 			ret = sec_read_rec(off, rec);
 			if (ret) {
 				printf("sec: read %s record %llu failed: %d\n",

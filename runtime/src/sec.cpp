@@ -11,8 +11,9 @@
  * Sec tracing is for timing: when SMCs happen, in what order.
  * The ring is 512 KiB at 0xBFF40000: 64 KiB early (frozen, holds
  * the firmware loading SMCs) + 448 KiB continuous (circular).
- * Each record is 64 bytes. The NS flag (bit 2) differentiates
- * normal world (1) from secure world (0).
+ * Each record is 80 bytes (v2): cntpct, FID/CPU/flags, a1..a4,
+ * r0..r3, plus untouched-return flags in the record flags. The NS
+ * flag (bit 2) differentiates normal world (1) from secure world (0).
  *
  * Output format matches the U-Boot `sec ring` command, so a
  * ring dumped here lines up with one dumped in U-Boot.
@@ -30,6 +31,8 @@
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <tuple>
 #include <unistd.h>
 #include <vector>
 
@@ -71,13 +74,29 @@ struct SmcRecord {
     uint16_t cpu = 0;
     uint16_t flags = 0;
     uint64_t a1 = 0;
+    uint64_t a2 = 0;
+    uint64_t a3 = 0;
+    uint64_t a4 = 0;
     uint64_t r0 = 0;
+    uint64_t r1 = 0;
+    uint64_t r2 = 0;
+    uint64_t r3 = 0;
 
     bool is_normal_world() const {
         return (flags & LOKI_SMC_FLAG_NORMAL_WORLD) != 0U;
     }
     bool is_early() const {
         return (flags & LOKI_SMC_FLAG_EARLY) != 0U;
+    }
+    bool is_pre_call() const {
+        return (flags & LOKI_SMC_FLAG_PRE_CALL) != 0U;
+    }
+    bool untouched(unsigned idx) const {
+        return (flags & (1U << (8U + idx))) != 0U;
+    }
+    uint32_t untouched_mask() const {
+        return static_cast<uint32_t>(
+            (flags & LOKI_SMC_FLAG_RET_UNTOUCHED_MASK) >> 8);
     }
 };
 
@@ -95,7 +114,7 @@ RingHeader parse_ring_header(const uint8_t* buf, size_t len) {
     return h;
 }
 
-// Read one 64-byte record at ring-relative byte offset `off`
+// Read one record at ring-relative byte offset `off`
 // (offset includes the 64-byte header). Returns false if the
 // offset is out of range.
 bool read_record(const std::vector<uint8_t>& buf, uint64_t off,
@@ -107,7 +126,13 @@ bool read_record(const std::vector<uint8_t>& buf, uint64_t off,
     rec.cpu = rd_le16(p + 12);
     rec.flags = rd_le16(p + 14);
     rec.a1 = rd_le64(p + 16);
+    rec.a2 = rd_le64(p + 24);
+    rec.a3 = rd_le64(p + 32);
+    rec.a4 = rd_le64(p + 40);
     rec.r0 = rd_le64(p + 48);
+    rec.r1 = rd_le64(p + 56);
+    rec.r2 = rd_le64(p + 64);
+    rec.r3 = rd_le64(p + 72);
     return true;
 }
 
@@ -117,7 +142,7 @@ bool record_matches(const SmcRecord& rec, WorldFilter filter) {
     return !rec.is_normal_world();  // secure
 }
 
-void print_record(uint64_t seq, const SmcRecord& rec) {
+void print_record_compact(uint64_t seq, const SmcRecord& rec) {
     const char* ns = rec.is_normal_world() ? "N" : "S";
     const char* early = rec.is_early() ? "E" : " ";
     std::printf("%5llu %12llu %08x %s%s cpu%u a1=%016llx r0=%016llx %s\n",
@@ -129,8 +154,85 @@ void print_record(uint64_t seq, const SmcRecord& rec) {
                 decode_smc_name(rec.fid).c_str());
 }
 
+void print_record_full(uint64_t seq, const SmcRecord& rec) {
+    std::printf(
+        "seq=%llu cntpct=%llu fid=0x%08x svc=%s name=%s ns=%s early=%u "
+        "cpu=%u flags=0x%04x pre=%u a1=0x%016llx a2=0x%016llx "
+        "a3=0x%016llx a4=0x%016llx r0=0x%016llx r1=0x%016llx "
+        "r2=0x%016llx r3=0x%016llx untouched=0x%x\n",
+        static_cast<unsigned long long>(seq),
+        static_cast<unsigned long long>(rec.cntpct),
+        rec.fid, smc_svc_name(rec.fid), decode_smc_name(rec.fid).c_str(),
+        rec.is_normal_world() ? "N" : "S", rec.is_early() ? 1U : 0U,
+        static_cast<unsigned>(rec.cpu), rec.flags, rec.is_pre_call() ? 1U : 0U,
+        static_cast<unsigned long long>(rec.a1),
+        static_cast<unsigned long long>(rec.a2),
+        static_cast<unsigned long long>(rec.a3),
+        static_cast<unsigned long long>(rec.a4),
+        static_cast<unsigned long long>(rec.r0),
+        static_cast<unsigned long long>(rec.r1),
+        static_cast<unsigned long long>(rec.r2),
+        static_cast<unsigned long long>(rec.r3),
+        static_cast<unsigned>(rec.untouched_mask()));
+}
+
+void print_record(uint64_t seq, const SmcRecord& rec, bool full) {
+    if (full)
+        print_record_full(seq, rec);
+    else
+        print_record_compact(seq, rec);
+}
+
 void print_record_header() {
     std::printf("seq      cntpct       fid      NS  cpu  a1                 r0                 name\n");
+}
+
+void print_summary(const char* ring_name, const std::vector<SmcRecord>& recs) {
+    using VariantKey = std::tuple<uint64_t, uint64_t, uint64_t,
+                                  uint64_t, uint64_t, uint64_t,
+                                  uint64_t, uint16_t>;
+    struct Group {
+        uint64_t total = 0;
+        std::map<VariantKey, uint64_t> variants;
+    };
+    std::map<std::pair<uint32_t, uint64_t>, Group> groups;
+    for (const SmcRecord& r : recs) {
+        auto& g = groups[{r.fid, r.a1}];
+        g.total++;
+        VariantKey k{r.a2, r.a3, r.a4, r.r0, r.r1, r.r2, r.r3, r.flags};
+        g.variants[k]++;
+    }
+    std::printf("sec: %s summary (%zu records, %zu groups):\n",
+                ring_name, recs.size(), groups.size());
+    for (const auto& kv : groups) {
+        const uint32_t fid = kv.first.first;
+        const uint64_t a1 = kv.first.second;
+        const Group& g = kv.second;
+        std::printf("fid=0x%08x name=%s a1=0x%016llx total=%llu variants=%zu\n",
+                    fid, decode_smc_name(fid).c_str(),
+                    static_cast<unsigned long long>(a1),
+                    static_cast<unsigned long long>(g.total),
+                    g.variants.size());
+        for (const auto& vk : g.variants) {
+            const VariantKey& k = vk.first;
+            const uint16_t flags = std::get<7>(k);
+            const uint32_t untouched =
+                (flags & LOKI_SMC_FLAG_RET_UNTOUCHED_MASK) >> 8;
+            std::printf(
+                "  n=%llu a2=0x%016llx a3=0x%016llx a4=0x%016llx "
+                "r0=0x%016llx r1=0x%016llx r2=0x%016llx r3=0x%016llx "
+                "untouched=0x%x flags=0x%04x\n",
+                static_cast<unsigned long long>(vk.second),
+                static_cast<unsigned long long>(std::get<0>(k)),
+                static_cast<unsigned long long>(std::get<1>(k)),
+                static_cast<unsigned long long>(std::get<2>(k)),
+                static_cast<unsigned long long>(std::get<3>(k)),
+                static_cast<unsigned long long>(std::get<4>(k)),
+                static_cast<unsigned long long>(std::get<5>(k)),
+                static_cast<unsigned long long>(std::get<6>(k)),
+                untouched, flags);
+        }
+    }
 }
 
 // Load the full 512 KiB ring from /dev/mem or from a file.
@@ -353,7 +455,24 @@ struct DumpOpts {
     int64_t tail = 16;
     bool all = false;
     bool follow = false;
+    bool full = false;
+    bool summary = false;
+    bool tail_explicit = false;
 };
+
+void print_ring_records(const char* name, const std::vector<SmcRecord>& recs,
+                        const DumpOpts& dopts, bool early) {
+    if (dopts.summary) {
+        print_summary(name, recs);
+        return;
+    }
+    if (early)
+        std::printf("sec: early ring (%zu records):\n", recs.size());
+    else
+        std::printf("sec: continuous ring (last %zu records):\n", recs.size());
+    if (!dopts.full) print_record_header();
+    for (const SmcRecord& r : recs) print_record(r.seq, r, dopts.full);
+}
 
 int do_dump_once(const RuntimeOpts& opts, const DumpOpts& dopts) {
     std::vector<uint8_t> buf;
@@ -371,9 +490,7 @@ int do_dump_once(const RuntimeOpts& opts, const DumpOpts& dopts) {
         std::fprintf(stderr, "[!] Early ring: %s\n", err.c_str());
         return 1;
     }
-    std::printf("sec: early ring (%zu records):\n", recs.size());
-    print_record_header();
-    for (const SmcRecord& r : recs) print_record(r.seq, r);
+    print_ring_records("early", recs, dopts, true);
 
     // Continuous ring: last N (or all with --all).
     int64_t tail = dopts.all ? -1 : dopts.tail;
@@ -383,13 +500,15 @@ int do_dump_once(const RuntimeOpts& opts, const DumpOpts& dopts) {
         std::fprintf(stderr, "[!] Continuous ring: %s\n", err.c_str());
         return 1;
     }
-    std::printf("sec: continuous ring (last %zu records):\n", recs.size());
-    print_record_header();
-    for (const SmcRecord& r : recs) print_record(r.seq, r);
+    print_ring_records("continuous", recs, dopts, false);
     return 0;
 }
 
 int do_dump_follow(const RuntimeOpts& opts, const DumpOpts& dopts) {
+    if (dopts.summary) {
+        std::fprintf(stderr, "[!] --summary cannot be combined with --follow\n");
+        return 2;
+    }
     if (!dopts.file.empty()) {
         std::fprintf(stderr,
                      "[!] --follow needs a live ring; it does not work "
@@ -431,7 +550,8 @@ int do_dump_follow(const RuntimeOpts& opts, const DumpOpts& dopts) {
             if (collect_ring(buf, 0, kEarlyCapacity, -1, dopts.filter,
                              recs, seq, err)) {
                 for (const SmcRecord& r : recs) {
-                    if (r.seq >= last_early) print_record(r.seq, r);
+                    if (r.seq >= last_early)
+                        print_record(r.seq, r, dopts.full);
                 }
             }
             last_early = e.write_seq;
@@ -447,7 +567,7 @@ int do_dump_follow(const RuntimeOpts& opts, const DumpOpts& dopts) {
                 if (!read_record(buf, off, rec)) break;
                 rec.seq = s;
                 if (record_matches(rec, dopts.filter))
-                    print_record(s, rec);
+                    print_record(s, rec, dopts.full);
             }
             last_cont = end;
         }
@@ -470,6 +590,12 @@ int cmd_smc_dump(const RuntimeOpts& opts, int argc, char** argv) {
             dopts.all = true;
         } else if (a == "--follow" || a == "-f") {
             dopts.follow = true;
+        } else if (a == "--full") {
+            dopts.full = true;
+        } else if (a == "--compact") {
+            dopts.full = false;
+        } else if (a == "--summary") {
+            dopts.summary = true;
         } else if (a == "--tail" && i + 1 < argc) {
             int64_t v = 0;
             if (!parse_i64(argv[++i], v) || v < 0) {
@@ -478,6 +604,7 @@ int cmd_smc_dump(const RuntimeOpts& opts, int argc, char** argv) {
                 return 2;
             }
             dopts.tail = v;
+            dopts.tail_explicit = true;
         } else if (a == "--file" && i + 1 < argc) {
             dopts.file = argv[++i];
         } else if (a == "-h" || a == "--help") {
@@ -489,6 +616,8 @@ int cmd_smc_dump(const RuntimeOpts& opts, int argc, char** argv) {
             return 2;
         }
     }
+    if (dopts.summary && !dopts.tail_explicit)
+        dopts.all = true;
     if (dopts.follow)
         return do_dump_follow(opts, dopts);
     return do_dump_once(opts, dopts);
@@ -533,10 +662,16 @@ void print_sec_help() {
         "  config on           Enable sec persistently (writes `para`)\n"
         "  config off          Disable sec persistently (writes `para`)\n"
         "  smc dump [secure|normal] [--tail N] [--all] [--follow|-f]\n"
+        "           [--full|--compact] [--summary]\n"
         "                      Dump the SMC ring: early ring (all records)\n"
         "                      then the continuous ring (last N, default 16).\n"
         "                      secure = normal-world flag clear only;\n"
         "                      normal = normal-world flag set only.\n"
+        "                      --full prints one key=value line per record\n"
+        "                      (a1..a4, r0..r3, untouched mask); default is\n"
+        "                      compact. --summary groups by fid+a1 and lists\n"
+        "                      distinct args/returns with counts (all\n"
+        "                      continuous records unless --tail is set).\n"
         "                      --follow streams new records until Ctrl+C.\n"
         "  smc dump --file <PATH> [--tail N] [--all] [secure|normal]\n"
         "                      Dump a saved ring file instead of /dev/mem\n"
@@ -548,7 +683,8 @@ void print_sec_help() {
         "\n"
         "Notes:\n"
         "  - The ring is 512 KiB at 0xBFF40000: 64 KiB early (frozen)\n"
-        "    + 448 KiB continuous (circular). Each record is 64 bytes.\n"
+        "    + 448 KiB continuous (circular). Each record is 80 bytes\n"
+        "    (v2: includes r0..r3).\n"
         "  - Sec tracing is for timing: when SMCs happen, in what order.\n"
         "  - Android has no /dev/mem; uses /proc/atf_log/raw_dump_all\n"
         "    (`loki sec smc save`), copy the file to Android, then\n"
@@ -560,10 +696,14 @@ void print_smc_help() {
         "Usage: loki sec smc <dump|save> [ARGS]\n"
         "\n"
         "  dump [secure|normal|all] [--tail N] [--all] [--follow|-f]\n"
-        "      [--file <PATH>]\n"
+        "       [--full|--compact] [--summary] [--file <PATH>]\n"
         "      Dump the SMC ring. Early ring first (all records),\n"
         "      then the continuous ring (last N, default 16).\n"
         "      --all dumps all continuous-ring records.\n"
+        "      --full prints one key=value line per record (all args\n"
+        "      and returns r0..r3, plus untouched bitmask).\n"
+        "      --summary groups by fid+a1 with distinct args/returns\n"
+        "      and counts; defaults continuous to --all unless --tail.\n"
         "      --follow streams new records until Ctrl+C (live ring\n"
         "      only, not with --file).\n"
         "      --file reads a saved ring file instead of /dev/mem.\n"

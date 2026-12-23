@@ -120,12 +120,12 @@ loki_el3_sip_entry:
 
 	bl	.Lcall_stock_sip
 
-	mov	x20, x0
-	ldp	x0,  x1,  [sp, #32]
-	ldp	x2,  x3,  [sp, #48]
-	ldr	x4,       [sp, #64]
-	ldp	x5,  x6,  [x19, #0]
-	bl	loki_el3_log_smc
+			mov	x20, x0
+			ldp	x0,  x1,  [sp, #32]
+			ldp	x2,  x3,  [sp, #48]
+			ldr	x4,       [sp, #64]
+			mov	x5, x19			/* handle: r0..r3 live in GP regs */
+			bl	loki_el3_log_smc
 
 	mov	x0, x20
 	ldp	x19, x20, [sp, #16]
@@ -207,12 +207,12 @@ loki_el3_trace_trampoline:
 	stp	x0, x1, [sp, #16]
 	stp	x2, x3, [sp, #32]
 	stp	x4, x5, [sp, #48]
-	stp	x6, x7, [sp, #64]
-	str	x15, [sp, #80]
-	mov	x5, xzr
-	mov	x6, xzr
-	orr	x7, x7, #0x100
-	bl	loki_el3_log_smc_ex
+			stp	x6, x7, [sp, #64]
+			str	x15, [sp, #80]
+			mov	x5, xzr			/* pre-call: no return registers */
+			mov	x6, x7
+			orr	x6, x6, #0x100
+			bl	loki_el3_log_smc_ex
 	ldr	x15, [sp, #80]
 	ldp	x6, x7, [sp, #64]
 	ldp	x4, x5, [sp, #48]
@@ -227,14 +227,15 @@ loki_el3_trace_trampoline:
 	stp	x1, x2, [sp, #32]
 	stp	x3, x4, [sp, #48]
 	stp	x6, x7, [sp, #64]
-	blr	x15
-	mov	x19, x0
-	ldp	x9, x7, [sp, #64]
-	ldp	x5, x6, [x9, #0]
-	ldr	x0, [sp, #24]
-	ldp	x1, x2, [sp, #32]
-	ldp	x3, x4, [sp, #48]
-	bl	loki_el3_log_smc_ex
+			blr	x15
+			mov	x19, x0
+			ldp	x9, x7, [sp, #64]
+			mov	x5, x9			/* handle: r0..r3 live in GP regs */
+			mov	x6, x7
+			ldr	x0, [sp, #24]
+			ldp	x1, x2, [sp, #32]
+			ldp	x3, x4, [sp, #48]
+			bl	loki_el3_log_smc_ex
 	mov	x0, x19
 	ldr	x19, [sp, #16]
 	ldp	x29, x30, [sp], #80

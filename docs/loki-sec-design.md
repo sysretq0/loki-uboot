@@ -69,9 +69,9 @@ Old Loki sec is a BL31 hook, Stage-1 EL3.
 ### The SMC tracer
 
 - The tracer records SMCs into a ring buffer in DRAM.
-- Each record is 64 bytes: cntpct, FID, CPU, flags,
-  a1, a2, a3, a4, r0, r1. (See `el3_abi.h`,
-  `struct loki_smc_rec`.)
+- Each record is 80 bytes (v2): cntpct, FID, CPU, flags,
+  a1..a4, r0..r3, plus untouched-return flags. (See
+  `el3_abi.h`, `struct loki_smc_rec`.)
 - The ring is mapped via BL31's dynamic mmap
   (`mmap_add_dynamic_region`). The tracer has a filter
   mask and an enable flag, controlled via TRACE_CTRL.
@@ -246,18 +246,18 @@ exactly stock.
 
 Total: 512 KiB. Split into early and continuous.
 
-- Record size: 64 bytes. FID, three arguments (x1-x3),
-  return value, timestamp (cntpct), flags. The flags
-  field has an NS bit: 1 for normal world (EL1/EL2,
-  U-Boot/kernel), 0 for secure world (EL3/Secure EL1,
-  TEE). The hook reads SCR_EL3.NS to determine the
-  source. This differentiates secure vs normal world
-  SMCs, so the reader can filter.
-- Early ring: 64 KiB, 1023 records. Written during
+- Record size: 80 bytes (v2). FID, arguments (a1-a4),
+  returns (r0-r3), untouched-return flags, timestamp (cntpct),
+  flags. The flags field has an NS bit: 1 for normal world
+  (EL1/EL2, U-Boot/kernel), 0 for secure world (EL3/Secure EL1,
+  TEE). The hook reads SCR_EL3.NS to determine the source.
+  This differentiates secure vs normal world SMCs, so the
+  reader can filter.
+- Early ring: 64 KiB, 818 records. Written during
   early boot, then frozen. It holds the firmware loading
   SMCs (SCP, SPM, modem) and other early boot SMCs.
   It is never overwritten.
-- Continuous ring: 448 KiB, 7167 records. Circular.
+- Continuous ring: 448 KiB, 5733 records. Circular.
   Always recording. Overwrites the oldest entries when
   it fills. Holds a large window of recent SMCs.
 - Total: 64 KiB + 448 KiB = 512 KiB.
