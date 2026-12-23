@@ -85,6 +85,11 @@
 #define LOKI_BOARD_FB_PA_MIN		0xFE000000U
 #define LOKI_BOARD_FB_PA_MAX		0xFF800000U
 
+/* EL3 Stage-2 extension (`loki_sec` subpartition) is loaded by the
+ * stock-LK-side stub and copied into BL31-reserved secure memory. */
+#define LOKI_BOARD_EL3_EXT_BASE		0x48300000ULL
+#define LOKI_BOARD_EL3_EXT_MAX_SIZE	0x00040000U
+
 #define LOKI_LK_BIO_OPEN_BY_LABEL	0xFFFF000050F55D7CULL
 #define LOKI_LK_BIO_READ		0xFFFF000050F55E08ULL
 #define LOKI_LK_BIO_CLOSE		0xFFFF000050F55D0CUL

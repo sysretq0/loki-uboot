@@ -7,7 +7,9 @@
  * self-contained: the tracer auto-initializes unconditionally at the first
  * MTK SiP SMC after BL31 is up (no U-Boot / para / Stage-2 dependency), and
  * maps/clears the dual ring in the ATF-log reserved region. Stage-2
- * (`loki_sec`) is legacy and no longer loaded by this hook.
+ * (`loki_sec`) is an extension loaded by the stock-LK Stage-1 stub; it
+ * attaches to the existing auto-init ring without resetting records and
+ * adds the larger command set.
  */
 #include "sec_internal.h"
 
@@ -144,92 +146,95 @@ void loki_el3_auto_init(void)
 	__asm__ volatile("dmb sy" ::: "memory");
 }
 
+static int el3_mmap_rm_region(u64 va, u64 sz)
+{
+	return ((bl31_mmap_rm_fn)LOKI_EL3_BL31_MMAP_REMOVE_DYNAMIC_REGION)(va, sz);
+}
+
+/* Copy the Stage-2 payload from the normal-world staging buffer into secure
+ * EL3 memory. The source is cleaned by the LK client; the destination is
+ * local EL3 memory and needs a barrier before EXT_LOAD invalidates I-cache. */
+static void copy_stage2(u64 dst_va, u64 src_va, u32 byte_len)
+{
+	volatile u32 *d = (volatile u32 *)dst_va;
+	volatile u32 *s = (volatile u32 *)src_va;
+	u32 words = byte_len >> 2;
+
+	for (u32 i = 0U; i < words; i++)
+		d[i] = s[i];
+	__asm__ volatile("dsb sy" ::: "memory");
+}
+
 void loki_el3_ctrl_dispatch(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags)
 {
 	struct loki_el3_state *const st = el3_state();
-	const u64 ring_pa = LOKI_EL3_RING_PHYS;
 	u32 c = (u32)cmd;
-	int rc = 0;
+	int rc;
 
 	if (c == LOKI_EL3_CMD_PING) {
 		out[0] = (u64)LOKI_EL3_MAGIC;
 		out[1] = (u64)LOKI_EL3_ABI_VERSION;
-		out[2] = ring_pa;
-		out[3] = (u64)LOKI_EL3_RING_SIZE;
 		return;
 	}
 
-	if (c == LOKI_EL3_CMD_TRACE_STATUS) {
-		out[0] = (u64)(st->trace_enabled | (st->ring_mapped << 1) |
-			       (st->early_frozen << 2) |
-			       ((u32)is_kernel_booted() << 3) |
-			       ((st->ext_entry ? 1U : 0U) << 4));
-		if (st->ring_mapped) {
-			out[1] = st->write_seq;
-			out[2] = st->early_seq;
-			out[3] = st->cont_seq;
-		} else {
-			out[1] = 0ULL;
-			out[2] = ring_pa;
-			out[3] = ((u64)st->map_err << 32) | (u64)st->filter_mask;
-		}
-		return;
-	}
-
-	/* Remaining Stage-1 commands require pre-OS privilege. */
-	if (is_kernel_booted()) {
-		rc = -4;	/* DENIED */
-		goto out_rc;
-	}
-
-	if (c == LOKI_EL3_CMD_FW_GATE) {
-		*(volatile u32 *)(u64)LOKI_EL3_BL31_LK_PHASE_FLAG =
-			(a1 != 0ULL) ? 1U : 0U;
-		__asm__ volatile("dmb sy" ::: "memory");
-		goto out_rc;
-	}
-
-	if (c == LOKI_EL3_CMD_LOCK_OS) {
-		st->boot_stage = LOKI_BOOT_STAGE_OS_LOCKED;
-		__asm__ volatile("dmb sy" ::: "memory");
-		goto out_rc;
-	}
-
-	if (c == LOKI_EL3_CMD_READ_RING) {
-		if (!st->ring_mapped) {
-			rc = -3;
+	if (c == LOKI_EL3_CMD_STAGE_COPY || c == LOKI_EL3_CMD_EXT_LOAD) {
+		if (is_kernel_booted()) {
+			rc = -4;
 			goto out_rc;
 		}
-		if ((a1 & 7ULL) != 0ULL || a1 + 24ULL > (u64)LOKI_EL3_RING_SIZE) {
+		if (c == LOKI_EL3_CMD_STAGE_COPY) {
+			if (((a1 | a2) & 0xFFFULL) != 0ULL ||
+			    a3 == 0ULL || (a3 & 3ULL) != 0ULL ||
+			    a3 > (u64)LOKI_EL3_STAGE_MAX_SIZE) {
+				rc = -2;
+				goto out_rc;
+			}
+			u64 msz = (a3 + 0xFFFULL) & ~0xFFFULL;
+			u32 dst_attr = (LOKI_EL3_RING_MT_ATTR & ~0x10U) |
+				       ((u32)(a1 >> 27) & 0x10U);
+			int r1 = el3_mmap_add(a2, msz, LOKI_EL3_RING_MT_ATTR);
+			rc = r1;
+			if (r1 == 0 || r1 == -1) {
+				int r2 = el3_mmap_add(a1, msz, dst_attr);
+				rc = r2;
+				if (r2 == 0 || r2 == -1) {
+					copy_stage2(a1, a2, (u32)a3);
+					rc = 0;
+				}
+				if (r2 == 0)
+					(void)el3_mmap_rm_region(a1, msz);
+				if (r1 == 0)
+					(void)el3_mmap_rm_region(a2, msz);
+			}
+			goto out_rc;
+		}
+
+		if (a1 < 16ULL || a1 > (u64)LOKI_EL3_EXT_CODE_SIZE) {
 			rc = -2;
 			goto out_rc;
 		}
-		volatile u64 *p = (volatile u64 *)(ring_pa + a1);
-		out[1] = p[0];
-		out[2] = p[1];
-		out[3] = p[2];
+		volatile u32 *ext = (volatile u32 *)LOKI_EL3_EXT_BASE;
+		rc = el3_mmap_add((u64)ext, (a1 + 0xFFFULL) & ~0xFFFULL,
+				  LOKI_EL3_EXT_RX_MT_ATTR);
+		if (rc == 0) {
+			__asm__ volatile("ic ialluis\n	dsb ish\n	isb" ::: "memory");
+			if (ext[1] == LOKI_EL3_EXT_MAGIC)
+				st->ext_entry = (u64)ext;
+			else
+				rc = -2;
+		}
 		goto out_rc;
 	}
 
-	if (c == LOKI_EL3_CMD_FREEZE_EARLY) {
-		st->early_frozen = 1U;
-		__asm__ volatile("dmb sy" ::: "memory");
-		goto out_rc;
-	}
-
-	if (c == LOKI_EL3_CMD_TRACE_CTRL) {
-		st->filter_mask = (u32)a2;
-		st->flags = (st->flags & (LOKI_EL3_INT_AUTO_BUSY | LOKI_EL3_INT_AUTO_RETRY_MASK)) |
-			    ((u32)a3 & LOKI_EL3_FLAG_ALLOW_OS_CTRL);
-		st->trace_enabled = (a1 != 0ULL && st->ring_mapped) ? 1U : 0U;
-		__asm__ volatile("dmb sy" ::: "memory");
-		out[1] = ring_pa;
-		goto out_rc;
+	/* Once LK has loaded the Stage-2 extension, it owns the command set.
+	 * The automatic early tracer and its state stay live in Stage-1; the
+	 * extension attaches to that existing ring without resetting records. */
+	if (st->ext_entry != 0ULL) {
+		((loki_el3_ext_fn)st->ext_entry)(cmd, a1, a2, a3, out, flags);
+		return;
 	}
 
 	rc = -1;
-	goto out_rc;
-
 out_rc:
 	out[0] = (u64)(s64)rc;
 }

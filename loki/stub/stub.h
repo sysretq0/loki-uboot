@@ -33,6 +33,17 @@
 #define LOKI_FB_PA_MIN			LOKI_BOARD_FB_PA_MIN
 #define LOKI_FB_PA_MAX			LOKI_BOARD_FB_PA_MAX
 
+#define LOKI_EL3_EXT_BASE			LOKI_BOARD_EL3_EXT_BASE
+#define LOKI_EL3_EXT_MAX_SIZE			LOKI_BOARD_EL3_EXT_MAX_SIZE
+#define LOKI_EL3_SIP_FID64		0xC2000FF0ULL
+#define LOKI_EL3_CMD_PING		0U
+#define LOKI_EL3_CMD_TRACE_CTRL		1U
+#define LOKI_EL3_CMD_STAGE_COPY		8U
+#define LOKI_EL3_CMD_EXT_LOAD		9U
+#define LOKI_EL3_MAGIC			0x4C4F4B49U
+#define LOKI_EL3_FILTER_DEFAULT		0xFU
+#define LOKI_EL3_FLAG_ALLOW_OS_CTRL	2U
+
 #define LOKI_WDT_NONRST_REG		0x10007020U
 #define LOKI_OVL0_BASE			0x14005000U
 #define LOKI_OVL0_L0_ADDR_OFFSET	0xF40U
@@ -42,6 +53,8 @@
 int loki_stub_main(void);
 int loki_stub_load_loki(uint8_t *dst, uint32_t max_sz,
 			uint32_t *out_payload_sz, uint32_t *out_crc);
+int loki_stub_load_sec(uint8_t *dst, uint32_t max_sz,
+		       uint32_t *out_payload_sz, uint32_t *out_crc);
 void loki_stub_chainload(uint32_t payload_sz);
 void arch_mmu_off_jump(uint64_t entry_phys, uint64_t pgtable_phys,
 		       uint64_t arg0, uint64_t arg1);

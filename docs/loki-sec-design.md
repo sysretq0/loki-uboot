@@ -20,11 +20,20 @@ Current redesign: the tracer is unconditional. On the first MTK
 SiP SMC after BL31 starts, Stage-1 auto-initializes the dual ring
 inside the ATF-log reservation, zeroes both headers, applies the
 default filter (skip LPM/DCM/WDT/PSCI) and enables tracing. No
-U-Boot, `para`, or Stage-2 step is needed. Auto-init uses an atomic
+U-Boot or `para` step is needed. Auto-init uses an atomic
 claim with bounded retry; if the region overlaps something that is
 not the ATF log reservation, tracing stays off. The runtime `loki`
 binary reads `/dev/mem` or falls back to `/proc/atf_log/raw_dump_all`.
-Stage-2 (`loki_sec`) is legacy and is not loaded by the hook.
+
+Stage-2 (`loki_sec`) is an extension of that existing ring, not a
+replacement. The stock-LK Stage-1 cave stub loads `loki_sec` from
+the active lk slot before its key/menu decision, copies it into
+secure EL3 memory with `STAGE_COPY`/`EXT_LOAD`, and sends
+`TRACE_CTRL` without `RESET_RING`. Stage-2 attaches to the
+auto-init ring, keeps all early records, and provides the larger
+command set. This is the old-Loki deployment model and needs no
+U-Boot; the U-Boot path gets Stage-2 because LK already loaded it
+before chainloading.
 
 Noise gate: Stage-1 drops Trustonic scheduler/relay SMCs
 (`MC_SMC_*`, `TBASE_SMC_FASTCALL_RETURN`) and the repeated
@@ -269,8 +278,10 @@ Total: 512 KiB. Split into early and continuous.
 1. **Pack-time:** packer patches bl2_ext to install the
    Stage-1 hook into BL31's RX tail. The hook binary is
    embedded in the bl2_ext cave patcher (via `.incbin`),
-   as old Loki did. There is no `loki_sec` subpartition.
-   U-Boot does not load the hook binary.
+   as old Loki did. The packer also puts the Stage-2
+   extension (`el3_ext.bin`) into the `loki_sec`
+   subpartition of the active `lk` container. U-Boot does
+   not load either one.
 2. **Boot, BL31 load:** bl2_ext installs the hook and zeroes
    the EL3 state; BL31 starts with the hook in place.
 3. **Boot, first MTK SiP SMC:** the hook atomically claims
@@ -278,34 +289,38 @@ Total: 512 KiB. Split into early and continuous.
    zeroes both ring headers, sets the default filter and enables
    tracing. This is independent of U-Boot/`para`/Stage-2, so
    normal LK->Android boot gets the early trace too.
-4. **Boot, firmware loading:** U-Boot loads SCP, SPM,
-   DPM, modem. Each issues SMCs. The hook records them
-   in the early ring.
-5. **Boot, kernel:** the kernel DTS reserves the ring
+4. **Boot, stock LK Stage-1 stub (old-Loki way):** before the
+   menu/key decision, the stub reads `loki_sec` from the active
+   lk slot, cleans the staging buffer, sends `STAGE_COPY` and
+   `EXT_LOAD`, then `TRACE_CTRL` with the default filter and
+   **without** `RESET_RING`. Stage-2 attaches to the existing
+   ring and early records survive. Stock Android gets Stage-2
+   with no U-Boot present.
+5. **Boot, firmware loading:** U-Boot (if selected) or stock
+   LK loads SCP, SPM, DPM, modem. Each issues SMCs. The hook
+   records them in the early ring.
+6. **Boot, kernel:** the kernel DTS reserves the ring
    (reserved-memory node); U-Boot does not modify the DT.
    The kernel does not overwrite it. The hook keeps recording
    into the continuous ring.
-6. **Menu:** the Loki Firmware entry opens the submenu
+7. **Menu:** the Loki Firmware entry opens the submenu
    (cmd/loki_fw.c). Its sec toggle flips live tracing for
    this session only (TRACE_CTRL SMC, no para write). The
    ring is read with `sec ring` at the prompt.
 
 ### What is NOT implemented now
 
-- Stage-2 EL3 extension (FW_MAP_DUMP, DEVAPC_SET,
-  SEC_PEEK, SEC_DUMP, CRASH_HOOK_CTRL, SPM_SNAPSHOT,
-  READ_TELEM, TEE_SCAN). Later, loaded on
-  demand via the Loki Firmware entry, after the hook is
-  installed. None of these commands exist in the Stage-1
-  hook. Do not expect them to work.
-- Hyp control and Stage-2 loading commands (HYP_CTRL,
-  HYP_WRITE, STAGE_COPY, EXT_LOAD). They are NOT defined
-  in `el3_abi.h`: a defined command that returns "unknown
-  command" is a trap. Their numbers are unassigned and
-  reserved. When hyp or Stage-2 is built, the commands
-  are added to the ABI and implemented in the hook in
-  the same commit. Old Loki had these commands; the new
-  fork drops them until they are needed.
+- Stage-2 extra commands beyond the current dispatcher
+  (FW_MAP_DUMP, DEVAPC_SET, SEC_PEEK, SEC_DUMP,
+  CRASH_HOOK_CTRL, SPM_SNAPSHOT, READ_TELEM, TEE_SCAN).
+  Stage-2 is loaded and owns the base command set
+  (PING, TRACE_CTRL, TRACE_STATUS, READ_RING,
+  FREEZE_EARLY, FW_GATE, LOCK_OS), leaving room for
+  these later.
+- Hyp control commands (HYP_CTRL, HYP_WRITE). They are
+  NOT defined in `el3_abi.h`: a defined command that
+  returns "unknown command" is a trap. Their numbers are
+  unassigned and reserved.
 - Loki hyp (EL2) and Loki init (EL1). Later phases.
 - The full boot_para format. Only the sec enable flag
   is needed now. The rest of boot_para is a later phase.
@@ -385,17 +400,16 @@ write (the runtime binary `loki sec config on`, or `sec on`
 at the prompt) and reboots, or toggles it on in the submenu
 for the current session only. Nothing is active by default.
 
-Note on the `loki_sec` subpartition: the task said sec lives
-in its own subpartition `loki_sec` and U-Boot loads it. That
-is not how the hook is installed. The hook must be installed
-by bl2_ext at BL31 load time, before BL31 starts, because
-U-Boot (EL1) cannot patch BL31's secure RX memory. The hook
-binary is embedded in the bl2_ext cave patcher at pack time
-(via .incbin), as old Loki did. There is no `loki_sec`
-subpartition in the packed image. U-Boot does not load the
-hook binary. It only talks to the already-installed hook via
-SMCs. This is a correction to the task wording, recorded here
-so it is not forgotten.
+Note on the `loki_sec` subpartition: there are two blobs.
+The Stage-1 hook binary is installed by bl2_ext at BL31 load
+time, before BL31 starts, because U-Boot (EL1) cannot patch
+BL31's secure RX memory; it is embedded in the bl2_ext cave
+patcher via `.incbin`, as old Loki did. The Stage-2 extension
+(`el3_ext.bin`) is the `loki_sec` subpartition in the lk
+container. The stock-LK Stage-1 stub loads it without U-Boot,
+copies it with `STAGE_COPY`/`EXT_LOAD`, and attaches it to the
+ring Stage-1 auto-init already created. This is the old-Loki
+mechanism; U-Boot is not required to load either blob.
 
 ## Open / unproven items
 

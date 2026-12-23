@@ -3,14 +3,18 @@
  * loki/stub/stub.c — Loader stub main, ported from original Loki
  * payload/stage1/lk_hal.c lk_boot_chainload() and main.c.
  *
- * Flow, v1 only:
+ * Flow:
+ *   0. Try to load the `loki_sec` Stage-2 EL3 extension from the active
+ *      lk slot and attach it through the already-installed EL3 hook.
+ *      This happens before the key decision so stock Android (no U-Boot)
+ *      and U-Boot boots both get Stage-2. TRACE_CTRL is sent without
+ *      RESET_RING, so Stage-1 auto-init early records are kept. On any
+ *      failure this is skipped and stock LK continues.
  *   1. Call loki_entry(). It checks the key with LK detect_key,
- *      once. Nothing runs before that check. No bio_read, no
- *      payload load, no other unconditional work. The payload
- *      never runs without an intercept trigger. On Advan the
- *      trigger is Vol Down held at boot.
+ *      once. The U-Boot payload is never loaded without an intercept
+ *      trigger. On Advan the trigger is Vol Down held at boot.
  *   2. Return 0: return to stock LK immediately. Android boots.
- *      The subpartition is never loaded, UFS is never touched.
+ *      The U-Boot `loki` subpartition is not loaded.
  *   3. Return 1: load the `loki` subpartition (U-Boot) to
  *      0x60000000. Slot is the BCB slot, then plain lk, in
  *      storage.c. The other slot is never tried. On load
@@ -22,7 +26,7 @@
  *   identity PT at 0x601F0000, dcache clean, live framebuffer
  *   from OVL0, then 0xFE007000 fallback, WDT_NONRST
  *   0xCAFE0001, WDT restart in hardware, then arch_mmu_off_jump().
- *   No stock firmware load in v1. No sec/hyp.
+ *   No stock firmware load in v1. No hyp.
  */
 #include "stub.h"
 #include "board.h"
@@ -37,6 +41,63 @@ static void arch_dcache_clean_range(uint64_t start, uint32_t len)
 	for (uint64_t p = start; p < start + len; p += 64)
 		__asm__ volatile ("dc cvac, %0" :: "r" (p) : "memory");
 	__asm__ volatile ("dsb sy\n isb\n" ::: "memory");
+}
+
+/* Loki private SiP multiplexer: x1=cmd, x2=a1, x3=a2, x4=a3. */
+static long loki_sip_cmd(uint32_t cmd, uint64_t a1, uint64_t a2, uint64_t a3)
+{
+	register uint64_t x0 asm("x0") = LOKI_EL3_SIP_FID64;
+	register uint64_t x1 asm("x1") = cmd;
+	register uint64_t x2 asm("x2") = a1;
+	register uint64_t x3 asm("x3") = a2;
+	register uint64_t x4 asm("x4") = a3;
+
+	__asm__ volatile("smc #0"
+			 : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4)
+			 :
+			 : "memory");
+	return (long)x0;
+}
+
+/*
+ * Old-Loki deployment model: stock LK's Stage-1 cave stub loads the
+ * Stage-2 EL3 extension from the active lk/<slot> container, copies it
+ * into BL31-reserved secure memory through the already-installed EL3
+ * hook, and attaches the extension to the auto-initialized trace ring.
+ * It runs before the LK hook decision, so both stock Android and U-Boot
+ * paths get the same Stage-2 extension without U-Boot loading anything.
+ * TRACE_CTRL deliberately omits RESET_RING so records captured by the
+ * Stage-1 auto-init remain intact.
+ */
+static int loki_stub_load_el3_ext(void)
+{
+	uint32_t sec_sz = 0, sec_crc = 0;
+	uint64_t stage_va = LOKI_CHAINLOAD_PHYS_BASE + LOKI_LK_VIRT_OFFSET;
+
+	if ((uint32_t)loki_sip_cmd(LOKI_EL3_CMD_PING, 0, 0, 0) != LOKI_EL3_MAGIC)
+		return 0;
+
+	int rc = loki_stub_load_sec((uint8_t *)(uintptr_t)stage_va,
+				    LOKI_EL3_EXT_MAX_SIZE, &sec_sz, &sec_crc);
+	if (rc != 0)
+		return rc;
+
+	uint32_t copy_len = (sec_sz + 3U) & ~3U;
+	arch_dcache_clean_range(stage_va, copy_len);
+
+	long r = loki_sip_cmd(LOKI_EL3_CMD_STAGE_COPY, LOKI_EL3_EXT_BASE,
+			      LOKI_CHAINLOAD_PHYS_BASE, copy_len);
+	if (r != 0)
+		return (int)r;
+
+	r = loki_sip_cmd(LOKI_EL3_CMD_EXT_LOAD, sec_sz, 0, 0);
+	if (r != 0)
+		return (int)r;
+
+	/* Attach to the existing ring; do not reset early records. */
+	r = loki_sip_cmd(LOKI_EL3_CMD_TRACE_CTRL, 1,
+			 LOKI_EL3_FILTER_DEFAULT, LOKI_EL3_FLAG_ALLOW_OS_CTRL);
+	return (int)r;
 }
 
 static void arch_prepare_identity_pt(uint64_t pt_virt)
@@ -60,7 +121,12 @@ int loki_stub_main(void)
 	uint32_t payload_sz = 0, crc = 0;
 	int entry;
 
-	/* Intercept first. No load before the decision. */
+	/* Stock-LK Stage-1 hook: attach the Stage-2 EL3 extension before
+	 * deciding whether to chainload U-Boot. This keeps early EL3 trace
+	 * records and works on stock Android with U-Boot absent. */
+	(void)loki_stub_load_el3_ext();
+
+	/* Intercept first. No payload load before the decision. */
 	entry = loki_entry();
 	if (entry == LOKI_RETURN_TO_LK)
 		return 0;

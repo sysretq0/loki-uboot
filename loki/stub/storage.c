@@ -199,8 +199,9 @@ static int loki_stub_read_bcb_slot(char *suffix_out)
 	return 0;
 }
 
-int loki_stub_load_loki(uint8_t *dst, uint32_t max_sz,
-			uint32_t *out_payload_sz, uint32_t *out_crc)
+static int loki_stub_load_subpart(const char *sub_name, uint8_t *dst,
+				  uint32_t max_sz, uint32_t *out_payload_sz,
+				  uint32_t *out_crc)
 {
 	char suffix[3];
 	const char *parts[2];
@@ -223,7 +224,7 @@ int loki_stub_load_loki(uint8_t *dst, uint32_t max_sz,
 			continue;
 		uint64_t off = 0;
 		uint32_t total_sz = 0;
-		if (loki_find_mkimg_subpart(fn_read, dev, "loki", &off, &total_sz) != 0) {
+		if (loki_find_mkimg_subpart(fn_read, dev, sub_name, &off, &total_sz) != 0) {
 			fn_close(dev);
 			continue;
 		}
@@ -256,5 +257,17 @@ int loki_stub_load_loki(uint8_t *dst, uint32_t max_sz,
 		return 0;
 	}
 	return -2;
+}
+
+int loki_stub_load_loki(uint8_t *dst, uint32_t max_sz,
+			uint32_t *out_payload_sz, uint32_t *out_crc)
+{
+	return loki_stub_load_subpart("loki", dst, max_sz, out_payload_sz, out_crc);
+}
+
+int loki_stub_load_sec(uint8_t *dst, uint32_t max_sz,
+		       uint32_t *out_payload_sz, uint32_t *out_crc)
+{
+	return loki_stub_load_subpart("loki_sec", dst, max_sz, out_payload_sz, out_crc);
 }
 

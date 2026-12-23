@@ -2,9 +2,9 @@
 /*
  * loki/sec/el3_ext.S — Stage-2 EL3 extension header ("LK3X").
  *
- * Loaded by U-Boot from the `loki_sec` mkimg subpartition to DRAM, copied
- * into secure memory at LOKI_EL3_EXT_BASE (0x48300000) via STAGE_COPY, and
- * activated via EXT_LOAD.
+ * Loaded by the stock-LK Stage-1 stub from the `loki_sec` mkimg subpartition
+ * to DRAM, copied into secure memory at LOKI_EL3_EXT_BASE (0x48300000) via
+ * STAGE_COPY, and activated via EXT_LOAD. Runs without U-Boot.
  */
 #include "el3_abi.h"
 #include "target_config.h"

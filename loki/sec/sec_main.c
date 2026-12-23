@@ -3,8 +3,11 @@
  * loki/sec/sec_main.c — Stage-2 EL3 extension (`loki_sec` subpartition).
  *
  * Linked RX at LOKI_EL3_EXT_BASE (0x48300000) with RW .bss at
- * LOKI_EL3_EXT_DATA_BASE (0x48340000). Handles full SMC tracing control,
- * ring mapping, ring reads, early freeze, FW gate, and OS lockdown.
+ * LOKI_EL3_EXT_DATA_BASE (0x48340000). Loaded by the stock-LK Stage-1 stub
+ * (old-Loki way) before the hook decision and attached to the ring that
+ * Stage-1 auto-init already created, without resetting early records.
+ * Handles the larger command set: TRACE_CTRL, ring mapping, ring reads,
+ * early freeze, FW gate, and OS lockdown.
  */
 #include "sec_internal.h"
 
@@ -69,6 +72,7 @@ static void init_ring_hdr(volatile struct loki_smc_ring_hdr *hdr, u32 capacity)
 
 static int loki_el3_ring_ensure_mapped(struct loki_el3_state *st, u64 ring_pa)
 {
+	u32 was_mapped = st->ring_mapped;
 	if (!st->ring_mapped) {
 		int mrc = el3_mmap_add(ring_pa, (u64)LOKI_EL3_RING_SIZE,
 				       LOKI_EL3_RING_MT_ATTR);
@@ -100,7 +104,8 @@ static int loki_el3_ring_ensure_mapped(struct loki_el3_state *st, u64 ring_pa)
 		st->early_seq = 0ULL;
 		st->cont_seq = 0ULL;
 		st->early_frozen = 0U;
-	} else {
+	} else if (!was_mapped) {
+		/* Stage-2 mapped a ring created by an earlier loader/boot. */
 		st->write_seq = ehdr->write_seq + chdr->write_seq;
 		st->early_seq = ehdr->write_seq;
 		st->cont_seq = chdr->write_seq;
@@ -184,6 +189,10 @@ void loki_el3_ext_dispatch(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags)
 	}
 
 	if (c == LOKI_EL3_CMD_READ_RING) {
+		if (is_kernel_booted()) {
+			rc = LOKI_EL3_ERR_DENIED;
+			goto out_rc;
+		}
 		if (!st->ring_mapped) {
 			rc = LOKI_EL3_ERR_UNMAPPED;
 			goto out_rc;
@@ -221,6 +230,10 @@ void loki_el3_ext_dispatch(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags)
 	}
 
 	if (c == LOKI_EL3_CMD_LOCK_OS) {
+		if (is_kernel_booted()) {
+			rc = LOKI_EL3_ERR_DENIED;
+			goto out_rc;
+		}
 		st->boot_stage = LOKI_BOOT_STAGE_OS_LOCKED;
 		__asm__ volatile("dmb sy" ::: "memory");
 		goto out_rc;
