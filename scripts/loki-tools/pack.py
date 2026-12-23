@@ -98,37 +98,50 @@ def no_display_values(data):
         raise PackError("board.json is missing no_display.patches")
     out = []
     for item in patches:
-        for k in ("name", "va", "stock_hex", "patch_hex"):
+        for k in ("name", "stock_hex", "patch_hex"):
             if k not in item:
                 raise PackError("board.json no_display patch missing %s" % k)
-        va = parse_int(item["va"])
-        off = va - LK_LOAD_VA
+        if "offset" not in item and "va" not in item:
+            raise PackError("board.json no_display patch missing offset/va")
+        target = item.get("target", "lk")
+        if "offset" in item:
+            off = parse_int(item["offset"])
+        else:
+            va = parse_int(item["va"])
+            off = va - LK_LOAD_VA
         stock_b = bytes.fromhex(item["stock_hex"])
         repl = bytes.fromhex(item["patch_hex"])
         if len(stock_b) != len(repl) or not stock_b:
             raise PackError("no_display patch %s stock/patch length mismatch"
                             % item["name"])
-        out.append((item["name"], off, stock_b, repl))
+        out.append((target, item["name"], off, stock_b, repl))
     return out
 
 
 def apply_no_display(stock, data):
-    lk_sp = stock.find_subpartition("lk")
-    if lk_sp is None:
-        raise PackError("no-display patch needs a stock 'lk' subpartition")
-    buf = bytearray(lk_sp.data)
-    for name, off, stock_b, repl in no_display_values(data):
-        if off < 0 or off + len(stock_b) > len(buf):
-            raise PackError("no-display patch %s outside 'lk'" % name)
-        cur = bytes(buf[off:off + len(stock_b)])
-        if cur != stock_b:
-            raise PackError("no-display patch %s stock bytes mismatch at 0x%x: "
-                            "expected %s, got %s; refusing to patch"
-                            % (name, off, stock_b.hex(), cur.hex()))
-        buf[off:off + len(repl)] = repl
-    lk_sp.data = bytes(buf)
-    print("pack.py: no-display patches applied (%s)"
-          % ", ".join(p[0] for p in no_display_values(data)))
+    grouped = {}
+    for target, name, off, stock_b, repl in no_display_values(data):
+        grouped.setdefault(target, []).append((name, off, stock_b, repl))
+    applied = []
+    for target, patches in grouped.items():
+        sp = stock.find_subpartition(target)
+        if sp is None:
+            raise PackError("no-display patch needs stock subpartition '%s'"
+                            % target)
+        buf = bytearray(sp.data)
+        for name, off, stock_b, repl in patches:
+            if off < 0 or off + len(stock_b) > len(buf):
+                raise PackError("no-display patch %s outside '%s'"
+                                % (name, target))
+            cur = bytes(buf[off:off + len(stock_b)])
+            if cur != stock_b:
+                raise PackError("no-display patch %s stock bytes mismatch at "
+                                "%s+0x%x: expected %s, got %s; refusing to patch"
+                                % (name, target, off, stock_b.hex(), cur.hex()))
+            buf[off:off + len(repl)] = repl
+            applied.append(name)
+        sp.data = bytes(buf)
+    print("pack.py: no-display patches applied (%s)" % ", ".join(applied))
 
 
 def inject_bl2_ext_hook(stock, cave_raw, data):
@@ -470,13 +483,17 @@ def verify(board, path):
           % (hook_caller, hook_cave))
 
     nd_patched = []
-    for name, off, stock_b, repl in no_display_values(data):
-        cur = bytes(lk_sp.data[off:off + len(stock_b)])
+    for target, name, off, stock_b, repl in no_display_values(data):
+        sp = cont.find_subpartition(target)
+        if sp is None:
+            raise PackError("verify: no-display target '%s' missing" % target)
+        cur = bytes(sp.data[off:off + len(stock_b)])
         if cur == repl:
             nd_patched.append(name)
         elif cur != stock_b:
             raise PackError("verify: no-display site %s has unexpected bytes "
-                            "at 0x%x (got %s)" % (name, off, cur.hex()))
+                            "at %s+0x%x (got %s)"
+                            % (name, target, off, cur.hex()))
     if nd_patched:
         print("verify: no-display OK (patched: %s)" % ", ".join(nd_patched))
 

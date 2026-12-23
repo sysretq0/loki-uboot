@@ -156,19 +156,42 @@
     "uboot_phys_base": "0x60000000"
   },
   "no_display": {
-    "_note": "Skip stock LK display/bootlogo init before the hook. Both functions are patched at entry to return 0; bytes are checked fail-closed against lk_v5.img.",
+    "_note": "Skip display/bootlogo init in both boot stages: bl2_ext disp_init/logo calls (runs before LK) and LK disp_sw_init/drv_video_init. Fail-closed stock-byte checks; cert2 recomputed.",
     "patches": [
       {
+        "target": "lk",
         "name": "disp_sw_init",
         "va": "0xFFFF000050F4098C",
         "stock_hex": "ff0301d1fd7b01a9",
         "patch_hex": "00008052c0035fd6"
       },
       {
+        "target": "lk",
         "name": "drv_video_init",
         "va": "0xFFFF000050F33C30",
         "stock_hex": "fd7bbea9f44f01a9",
         "patch_hex": "00008052c0035fd6"
+      },
+      {
+        "target": "bl2_ext",
+        "name": "bl2_ext disp_init",
+        "offset": "0x2618",
+        "stock_hex": "d4c30094",
+        "patch_hex": "1f2003d5"
+      },
+      {
+        "target": "bl2_ext",
+        "name": "bl2_ext show_low_battery",
+        "offset": "0x274c",
+        "stock_hex": "603f0094",
+        "patch_hex": "1f2003d5"
+      },
+      {
+        "target": "bl2_ext",
+        "name": "bl2_ext show_boot_logo",
+        "offset": "0x278c",
+        "stock_hex": "b83d0094",
+        "patch_hex": "1f2003d5"
       }
     ]
   }
