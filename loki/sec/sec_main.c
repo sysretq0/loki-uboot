@@ -144,6 +144,7 @@ static void ext_write_synthetic(u32 raw_fid, u64 a1, u64 pending, u64 total)
 	rec->flags = (u16)(LOKI_SMC_FLAG_VALID | LOKI_SMC_FLAG_SYNTHETIC |
 			   LOKI_SMC_FLAG_OS_STAGE |
 			   LOKI_SMC_FLAG_RET_UNTOUCHED_MASK |
+			   ((u32)(st->boot_stage & 3U) << LOKI_SMC_FLAG_STAGE_SHIFT) |
 			   (ext_is_normal_world() ? LOKI_SMC_FLAG_NORMAL_WORLD : 0U));
 	rec->a1 = a1;
 	rec->a2 = pending;
@@ -153,6 +154,8 @@ static void ext_write_synthetic(u32 raw_fid, u64 a1, u64 pending, u64 total)
 	rec->r1 = 0ULL;
 	rec->r2 = 0ULL;
 	rec->r3 = 0ULL;
+	rec->elr = 0ULL;
+	rec->spsr = 0ULL;
 	__asm__ volatile("dmb sy" ::: "memory");
 	if (cseq + 1ULL > chdr->write_seq)
 		chdr->write_seq = cseq + 1ULL;
@@ -235,7 +238,8 @@ u32 loki_el3_ext_filter(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4)
 	u32 fid32 = fid & 0xBFFFFFFFU;
 	if (ext_filter_base_drop(fid32, st->filter_mask))
 		return 1U;
-	if (!st->early_frozen)
+	if (!st->early_frozen ||
+	    (st->filter_mask & LOKI_TRACE_FILTER_NO_COALESCE))
 		return 0U;
 
 	if (!ext_filter_is_target(fid32))
@@ -340,7 +344,8 @@ static int loki_el3_ring_ensure_mapped(struct loki_el3_state *st, u64 ring_pa)
 		chdr->filter_mask = st->filter_mask;
 		ehdr->flags = pub_flags;
 		chdr->flags = pub_flags;
-		u32 attach = (LOKI_EL3_ABI_VERSION << LOKI_EL3_RING_EXT_VERSION_SHIFT) |
+		u32 attach = (((LOKI_EL3_ABI_VERSION >> 16) & 0xFFFFU)
+			       << LOKI_EL3_RING_EXT_VERSION_SHIFT) |
 			     LOKI_EL3_RING_EXT_ATTACHED;
 		if (st->flags & LOKI_EL3_INT_FLAG_ATTACHED_NO_RESET)
 			attach |= LOKI_EL3_RING_EXT_NO_RESET;

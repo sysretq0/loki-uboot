@@ -58,13 +58,13 @@ argument).
 512 KiB at physical address 0xBFF40000, ends at 0xBFFC0000,
 before the ATF log at 0xC0000000, no overlap.
 
-- Early ring: 64 KiB at ring base. 818 records. Frozen after
+- Early ring: 64 KiB at ring base. 682 records. Frozen after
   early boot. Holds the firmware loading SMCs (SCP, SPM,
   modem). Never overwritten.
-- Continuous ring: 448 KiB at ring base + 64 KiB. 5733 records.
+- Continuous ring: 448 KiB at ring base + 64 KiB. 4778 records.
   Circular. Always recording. Overwrites the oldest entries.
 
-Each record is 80 bytes: cntpct (u64), fid (u32), cpu (u16),
+Each record is 96 bytes (v3): cntpct (u64), fid (u32), cpu (u16),
 flags (u16), a1..a4 (u64), r0..r3 (u64). The flags field has
 the NS flag at bit 2: 1 is normal world (EL1/EL2, U-Boot and
 the kernel), 0 is secure world (EL3, TEE). The EARLY flag is
@@ -72,7 +72,7 @@ bit 3. Bits 8..11 mark untouched return registers r0..r3
 (the handler left the caller's input value in that register).
 Bit 7 marks a pre-call record with no return values. The
 header is 64 bytes: magic "SMCL" (0x4C434D53), version 2,
-capacity, rec_size 80, write_seq, filter_mask, flags,
+capacity, rec_size 96, write_seq, filter_mask, flags,
 boot_cntpct.
 
 Compact output is the default. `--full` prints one key=value

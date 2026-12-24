@@ -22,7 +22,7 @@
 
 /* Magic & version returned by LOKI_EL3_CMD_PING */
 #define LOKI_EL3_MAGIC			0x4C4F4B49U	/* "LOKI" */
-#define LOKI_EL3_ABI_VERSION		0x00020000U	/* v2.0 (Stage-2 subpartition) */
+#define LOKI_EL3_ABI_VERSION		0x00030000U	/* v3.0 (caller context + stage) */
 
 /* Stage-2 EL3 extension header magic at *(u32 *)(ext_base + 4) */
 #define LOKI_EL3_EXT_MAGIC		0x58334B4CU	/* "LK3X" */
@@ -49,6 +49,7 @@
 #define LOKI_TRACE_FILTER_SKIP_TOS	(1U << 4)
 #define LOKI_TRACE_FILTER_ONLY_TOS	(1U << 5)
 #define LOKI_TRACE_FILTER_ONLY_SECURE	(1U << 6)
+#define LOKI_TRACE_FILTER_NO_COALESCE	(1U << 7)	/* raw target FIDs, no synthetic summaries */
 #define LOKI_TRACE_FILTER_DEFAULT	(LOKI_TRACE_FILTER_SKIP_LPM | \
 					 LOKI_TRACE_FILTER_SKIP_DCM | \
 					 LOKI_TRACE_FILTER_SKIP_WDT | \
@@ -79,18 +80,24 @@
 #define LOKI_SMC_FLAG_NORMAL_WORLD	(1U << 2)	/* 1 = normal world (NS), 0 = secure world */
 #define LOKI_SMC_FLAG_EARLY		(1U << 3)	/* record is in the early ring */
 #define LOKI_SMC_FLAG_SYNTHETIC		(1U << 4)	/* Stage-2 coalescing summary */
+#define LOKI_SMC_FLAG_CTX_VALID		(1U << 5)	/* elr/spsr captured for this record */
 #define LOKI_SMC_FLAG_PRE_CALL		(1U << 7)	/* logged before handler (no returns) */
 #define LOKI_SMC_FLAG_R0_UNTOUCHED	(1U << 8)	/* return register still holds input */
 #define LOKI_SMC_FLAG_R1_UNTOUCHED	(1U << 9)
 #define LOKI_SMC_FLAG_R2_UNTOUCHED	(1U << 10)
 #define LOKI_SMC_FLAG_R3_UNTOUCHED	(1U << 11)
 #define LOKI_SMC_FLAG_RET_UNTOUCHED_MASK	(0xFU << 8)
+#define LOKI_SMC_FLAG_STAGE_SHIFT	12U
+#define LOKI_SMC_FLAG_STAGE_MASK	(0x3U << LOKI_SMC_FLAG_STAGE_SHIFT)
+#define LOKI_SMC_FLAG_STAGE_LK		(0U << LOKI_SMC_FLAG_STAGE_SHIFT)
+#define LOKI_SMC_FLAG_STAGE_UBOOT		(1U << LOKI_SMC_FLAG_STAGE_SHIFT)
+#define LOKI_SMC_FLAG_STAGE_OS		(2U << LOKI_SMC_FLAG_STAGE_SHIFT)
 
 /* SMC trace ring ("SMCL") */
 #define LOKI_EL3_RING_MAGIC		0x4C434D53U	/* "SMCL" */
-#define LOKI_EL3_RING_VERSION		2U		/* v2: 80-byte records (r0..r3) */
+#define LOKI_EL3_RING_VERSION		3U		/* v3: 96-byte records (+ elr/spsr) */
 #define LOKI_EL3_RING_HDR_SIZE		64U
-#define LOKI_EL3_RING_REC_SIZE		80U
+#define LOKI_EL3_RING_REC_SIZE		96U
 
 /* Ring layout: 512 KiB total (64 KiB early + 448 KiB continuous) */
 #define LOKI_EL3_RING_SIZE		0x00080000U	/* 512 KiB total */
@@ -133,9 +140,11 @@ struct loki_smc_rec {
 	uint64_t r1;
 	uint64_t r2;
 	uint64_t r3;
+	uint64_t elr;		/* ELR_EL3 at SMC entry: caller PC */
+	uint64_t spsr;		/* SPSR_EL3 at SMC entry: caller EL/PSTATE */
 };
 _Static_assert(sizeof(struct loki_smc_rec) == LOKI_EL3_RING_REC_SIZE,
-	       "loki_smc_rec must be 80 B");
+	       "loki_smc_rec must be 96 B");
 
 #endif /* !__ASSEMBLER__ */
 #endif /* LOKI_SEC_EL3_ABI_H */

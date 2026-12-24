@@ -303,6 +303,11 @@ void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
 #endif
 
 	const u64 rbase = LOKI_EL3_RING_PHYS;
+	u64 elr = 0ULL, spsr = 0ULL;
+	__asm__ volatile("mrs %0, elr_el3" : "=r"(elr));
+	__asm__ volatile("mrs %0, spsr_el3" : "=r"(spsr));
+	rfl |= LOKI_SMC_FLAG_CTX_VALID |
+	       ((u32)(st->boot_stage & 3U) << LOKI_SMC_FLAG_STAGE_SHIFT);
 
 	if (!st->early_frozen) {
 		u64 eseq = loki_atomic_inc_u64(&st->early_seq);
@@ -324,6 +329,8 @@ void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
 			rec->r1 = r1;
 			rec->r2 = r2;
 			rec->r3 = r3;
+			rec->elr = elr;
+			rec->spsr = spsr;
 			__asm__ volatile("dmb sy" ::: "memory");
 			if (eseq + 1ULL > ehdr->write_seq)
 				ehdr->write_seq = eseq + 1ULL;
@@ -352,6 +359,8 @@ void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
 		rec->r1 = r1;
 		rec->r2 = r2;
 		rec->r3 = r3;
+		rec->elr = elr;
+		rec->spsr = spsr;
 		__asm__ volatile("dmb sy" ::: "memory");
 		if (cseq + 1ULL > chdr->write_seq)
 			chdr->write_seq = cseq + 1ULL;

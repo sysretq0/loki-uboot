@@ -202,8 +202,8 @@ static int sec_rec_matches(const u64 *rec, int filter)
 static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
 			 int n, int filter)
 {
-	u64 hdr[10];
-	u64 rec[10];
+	u64 hdr[12];
+	u64 rec[12];
 	u64 write_seq, start, seq;
 	int ret;
 
@@ -375,7 +375,7 @@ U_BOOT_CMD(sec, 4, 1, do_sec,
 	"sec off - disable tracing now and persist enabled=0\n"
 	"sec toggle - flip the persistent config, apply immediately\n"
 	"sec filter <mask> - set SMC filter mask (live + persistent);\n"
-	"    bit3=PSCI skip, bit6=secure-world only\n"
+	"    bit3=PSCI skip, bit6=secure-world only, bit7=raw/no-coalesce\n"
 	"sec ring [n] [all|secure|normal] - dump early ring (all) then\n"
 	"    last n continuous-ring records (default 16), filtered by\n"
 	"    world: all (default), secure only, normal only"

@@ -71,9 +71,9 @@ Old Loki sec is a BL31 hook, Stage-1 EL3.
 ### The SMC tracer
 
 - The tracer records SMCs into a ring buffer in DRAM.
-- Each record is 80 bytes (v2): cntpct, FID, CPU, flags,
-  a1..a4, r0..r3, plus untouched-return flags. (See
-  `el3_abi.h`, `struct loki_smc_rec`.)
+- Each record is 96 bytes (v3): cntpct, FID, CPU, flags,
+  a1..a4, r0..r3, ELR_EL3, SPSR_EL3, plus untouched-return
+  and caller-context flags. (See `el3_abi.h`, `struct loki_smc_rec`.)
 - The ring is mapped via BL31's dynamic mmap
   (`mmap_add_dynamic_region`). The tracer has a filter
   mask and an enable flag, controlled via TRACE_CTRL.
@@ -248,18 +248,20 @@ exactly stock.
 
 Total: 512 KiB. Split into early and continuous.
 
-- Record size: 80 bytes (v2). FID, arguments (a1-a4),
-  returns (r0-r3), untouched-return flags, timestamp (cntpct),
-  flags. The flags field has an NS bit: 1 for normal world
+- Record size: 96 bytes (v3). cntpct, FID, arguments (a1-a4),
+  returns (r0-r3), untouched-return flags, caller ELR_EL3 and
+  SPSR_EL3 (when `CTX_VALID`), boot-stage bits in flags (bits 12-13).
+  v2 (80-byte) saved rings are not compatible with the v3 reader.
+  The flags field has an NS bit: 1 for normal world
   (EL1/EL2, U-Boot/kernel), 0 for secure world (EL3/Secure EL1,
   TEE). The hook reads SCR_EL3.NS to determine the source.
   This differentiates secure vs normal world SMCs, so the
   reader can filter.
-- Early ring: 64 KiB, 818 records. Written during
+- Early ring: 64 KiB, 682 records. Written during
   early boot, then frozen. It holds the firmware loading
   SMCs (SCP, SPM, modem) and other early boot SMCs.
   It is never overwritten.
-- Continuous ring: 448 KiB, 5733 records. Circular.
+- Continuous ring: 448 KiB, 4778 records. Circular.
   Always recording. Overwrites the oldest entries when
   it fills. Holds a large window of recent SMCs.
 - Total: 64 KiB + 448 KiB = 512 KiB.
@@ -320,7 +322,8 @@ the ring header `reserved[]` bytes so userspace can report attach /
 no-reset without issuing SMCs. The stock-LK stub reads the persistent
 `para` filter mask (validated LKE3 + CRC32) and passes it to
 `TRACE_CTRL`, so Android `loki sec config filter <mask>` takes effect
-on normal boot without U-Boot.
+on normal boot without U-Boot. Filter bit 7 (`NO_COALESCE`) disables
+Stage-2 coalescing and keeps raw target-FID records for ABI capture.
 
 ### What is NOT implemented now
 

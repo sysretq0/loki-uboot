@@ -11,9 +11,9 @@
  * Sec tracing is for timing: when SMCs happen, in what order.
  * The ring is 512 KiB at 0xBFF40000: 64 KiB early (frozen, holds
  * the firmware loading SMCs) + 448 KiB continuous (circular).
- * Each record is 80 bytes (v2): cntpct, FID/CPU/flags, a1..a4,
- * r0..r3, plus untouched-return flags in the record flags. The NS
- * flag (bit 2) differentiates normal world (1) from secure world (0).
+ * Each record is 96 bytes (v3): cntpct, FID/CPU/flags, a1..a4,
+ * r0..r3, ELR_EL3, SPSR_EL3, plus untouched-return/context flags.
+ * The NS flag (bit 2) differentiates normal world (1) from secure world (0).
  *
  * Output format matches the U-Boot `sec ring` command, so a
  * ring dumped here lines up with one dumped in U-Boot.
@@ -94,6 +94,8 @@ struct SmcRecord {
     uint64_t r1 = 0;
     uint64_t r2 = 0;
     uint64_t r3 = 0;
+    uint64_t elr = 0;
+    uint64_t spsr = 0;
 
     bool is_normal_world() const {
         return (flags & LOKI_SMC_FLAG_NORMAL_WORLD) != 0U;
@@ -151,6 +153,8 @@ bool read_record(const std::vector<uint8_t>& buf, uint64_t off,
     rec.r1 = rd_le64(p + 56);
     rec.r2 = rd_le64(p + 64);
     rec.r3 = rd_le64(p + 72);
+    rec.elr = rd_le64(p + 80);
+    rec.spsr = rd_le64(p + 88);
     return true;
 }
 
@@ -188,7 +192,8 @@ void print_record_full(uint64_t seq, const SmcRecord& rec) {
         "seq=%llu cntpct=%llu fid=0x%08x svc=%s name=%s ns=%s early=%u "
         "cpu=%u flags=0x%04x pre=%u a1=0x%016llx a2=0x%016llx "
         "a3=0x%016llx a4=0x%016llx r0=0x%016llx r1=0x%016llx "
-        "r2=0x%016llx r3=0x%016llx untouched=0x%x synthetic=%u\n",
+        "r2=0x%016llx r3=0x%016llx untouched=0x%x synthetic=%u "
+        "elr=0x%016llx spsr=0x%016llx\n",
         static_cast<unsigned long long>(seq),
         static_cast<unsigned long long>(rec.cntpct),
         rec.fid, smc_svc_name(rec.fid), decode_smc_name(rec.fid).c_str(),
@@ -203,7 +208,9 @@ void print_record_full(uint64_t seq, const SmcRecord& rec) {
         static_cast<unsigned long long>(rec.r2),
         static_cast<unsigned long long>(rec.r3),
         static_cast<unsigned>(rec.untouched_mask()),
-        rec.is_synthetic() ? 1U : 0U);
+        rec.is_synthetic() ? 1U : 0U,
+        static_cast<unsigned long long>(rec.elr),
+        static_cast<unsigned long long>(rec.spsr));
 }
 
 void print_record(uint64_t seq, const SmcRecord& rec, bool full) {
@@ -553,14 +560,14 @@ int do_coverage(const RuntimeOpts& opts, const DumpOpts& dopts)
         return 1;
     }
     std::vector<SmcRecord> early, cont;
-    uint64_t seq = 0;
-    if (!collect_ring(buf, 0, kEarlyCapacity, -1, kWorldAll, early, seq,
+    uint64_t early_seq = 0, cont_seq = 0;
+    if (!collect_ring(buf, 0, kEarlyCapacity, -1, kWorldAll, early, early_seq,
                       err)) {
         std::fprintf(stderr, "[!] Early ring: %s\n", err.c_str());
         return 1;
     }
     if (!collect_ring(buf, kContOff, kContCapacity, -1, kWorldAll, cont,
-                      seq, err)) {
+                      cont_seq, err)) {
         std::fprintf(stderr, "[!] Continuous ring: %s\n", err.c_str());
         return 1;
     }
@@ -585,7 +592,16 @@ int do_coverage(const RuntimeOpts& opts, const DumpOpts& dopts)
         }
     };
     add(early, true);
-    add(cont, false);
+    // The early ring is a frozen prefix of the event stream. While the
+    // continuous ring has not wrapped, its first early_seq records are the
+    // same events and must not be double-counted.
+    std::vector<SmcRecord> cont_unique;
+    for (const SmcRecord& r : cont) {
+        if (cont_seq <= kContCapacity && r.seq < early_seq)
+            continue;
+        cont_unique.push_back(r);
+    }
+    add(cont_unique, false);
     std::printf("sec: coverage (early+continuous, %zu distinct FIDs):\n",
                 cov.size());
     size_t unknown = 0;
@@ -813,8 +829,9 @@ void print_sec_help() {
         "  config on           Enable sec persistently (writes `para`)\n"
         "  config off          Disable sec persistently (writes `para`)\n"
         "  config filter <mask>  Set SMC filter mask persistently; bit3=PSCI\n"
-        "                      skip, bit6=secure-world only (takes effect next\n"
-        "                      boot via U-Boot or `sec filter` live)\n"
+        "                      skip, bit6=secure-world only, bit7=no coalescing\n"
+        "                      (raw target FIDs; takes effect next boot via\n"
+        "                      U-Boot or `sec filter` live)\n"
         "  smc dump [secure|normal] [--tail N] [--all] [--follow|-f]\n"
         "           [--full|--compact] [--summary] [--coverage]\n"
         "                      Dump the SMC ring: early ring (all records)\n"
