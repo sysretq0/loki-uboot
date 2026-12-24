@@ -317,7 +317,18 @@ the extension header at +0x10). It applies the filter mask, then
 after `early_frozen` coalesces the noisy target FIDs by `(fid, a1)`:
 first call logged normally, repeats dropped and counted, synthetic
 summary records written to the continuous ring at every doubling of
-the call count (2, 4, 8, ...). Stage-2 writes attachment metadata into
+the call count (2, 4, 8, ...). Unlisted FIDs get generic coalescing
+on the same key: first 8 occurrences logged verbatim, further
+repeats counted and summarized at every doubling, using at most 96
+of the 128 table slots so listed targets are never starved. This
+was added after a 2026-12-24 raw dump (filter 0x80) showed
+PSCI_CPU_SUSPEND (3733) and unknown SiP 0xC2000518 (366, constant
+a1=2 a2=2, userspace caller, name still unidentified, placeholder
+MTK_SIP_UNKNOWN_0518) making up 83% of 4930 records and evicting
+rarer calls from the continuous ring. 0x0518 is also a listed
+target. Runtime `--summary`/`--coverage` totals count a synthetic
+record as its suppressed-repeat count, so per-FID totals survive
+coalescing. Stage-2 writes attachment metadata into
 the ring header `reserved[]` bytes so userspace can report attach /
 no-reset without issuing SMCs. The stock-LK stub reads the persistent
 `para` filter mask (validated LKE3 + CRC32) and passes it to

@@ -69,6 +69,9 @@
 #define LOKI_EL3_FID_TINYSYS_SCP32	0x82000528U
 #define LOKI_EL3_FID_TEE_SECMEM32	0x82000045U
 #define LOKI_EL3_FID_IOMMU_SEC32	0x82000514U
+/* Unknown SiP 0xC2000518: 366 records in 2026-12-24 raw dump, constant
+ * a1=2 a2=2, userspace caller, r0=0. Name unidentified; coalesce only. */
+#define LOKI_EL3_FID_UNKNOWN_0518_32	0x82000518U
 
 /* Noisy SoC-specific SiP FIDs filtered by LOKI_TRACE_FILTER_* */
 #define LOKI_EL3_FID_LPM64			0xC2000507U

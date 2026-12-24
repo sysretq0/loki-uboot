@@ -72,6 +72,7 @@ static const struct smc_name_entry sip_smc_names[] = {
 	{0x050B, "MTK_SIP_EMIDBG_CONTROL"},
 	{0x0514, "MTK_IOMMU_SECURE_CONTROL"},
 	{0x0517, "MTK_SIP_AUDIO_CONTROL"},
+	{0x0518, "MTK_SIP_UNKNOWN_0518"}, /* unidentified, see target_config.h */
 	{0x0522, "MTK_SIP_KERNEL_PTP3_CONTROL"},
 	{0x0524, "MTK_SIP_KERNEL_TMEM_CONTROL"},
 	{0x0526, "MTK_SIP_KERNEL_GIC_OP"},

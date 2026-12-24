@@ -235,7 +235,9 @@ void print_summary(const char* ring_name, const std::vector<SmcRecord>& recs) {
     std::map<std::pair<uint32_t, uint64_t>, Group> groups;
     for (const SmcRecord& r : recs) {
         auto& g = groups[{r.fid, r.a1}];
-        g.total++;
+        // A synthetic record stands for a2 suppressed repeats, not
+        // one call; count those so totals survive coalescing.
+        g.total += r.is_synthetic() ? r.a2 : 1;
         VariantKey k{r.a2, r.a3, r.a4, r.r0, r.r1, r.r2, r.r3, r.flags};
         g.variants[k]++;
     }
@@ -582,12 +584,12 @@ int do_coverage(const RuntimeOpts& opts, const DumpOpts& dopts)
             auto it = cov.find(r.fid);
             if (it == cov.end()) {
                 Cov c;
-                c.count = 1;
+                c.count = r.is_synthetic() ? r.a2 : 1;
                 c.first_seq = r.seq;
                 c.first_early = is_early;
                 cov.emplace(r.fid, c);
             } else {
-                it->second.count++;
+                it->second.count += r.is_synthetic() ? r.a2 : 1;
             }
         }
     };

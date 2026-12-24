@@ -62,13 +62,19 @@ static int ensure_ext_data_mapped(struct loki_el3_state *st)
 /* ---- Stage-2 hot-path filter and coalescing table ---------------- */
 
 #define EXT_FILTER_TABLE_SIZE	128U
+/* Generic (unlisted) keys may use only this many slots, reserving the
+ * rest for listed targets so a flood of distinct generic keys cannot
+ * starve them. Generic keys log their first EXT_GENERIC_LOG_FIRST
+ * occurrences verbatim, then coalesce like listed targets. */
+#define EXT_FILTER_GENERIC_SLOTS	96U
+#define EXT_GENERIC_LOG_FIRST		8ULL
 
 struct ext_filter_entry {
 	u32 fid;		/* masked fid32 key */
 	u32 used;
 	u64 a1;			/* key arg */
 	u32 raw_fid;		/* original raw FID for synthetic record */
-	u32 pad;
+	u32 generic;		/* 1 = unlisted FID, generic coalescing */
 	u64 total;		/* total calls seen for this key */
 	u64 pending;		/* suppressed calls since last summary */
 };
@@ -183,6 +189,7 @@ static int ext_filter_is_target(u32 fid32)
 	case LOKI_EL3_FID_TINYSYS_SCP32:
 	case LOKI_EL3_FID_TEE_SECMEM32:
 	case LOKI_EL3_FID_IOMMU_SEC32:
+	case LOKI_EL3_FID_UNKNOWN_0518_32:
 		return 1;
 	default:
 		return 0;
@@ -220,10 +227,17 @@ static int ext_filter_base_drop(u32 fid32, u32 fmask)
 
 /*
  * Called by Stage-1 before writing a ring record. Returns 1 to drop the
- * record, 0 to pass it through. After the early ring freezes, target FIDs
- * are coalesced by (fid32, a1): the first call is logged normally, repeats
- * are counted, and synthetic summaries are written into the continuous
- * ring at every doubling of the call count (2, 4, 8, ...).
+ * record, 0 to pass it through. After the early ring freezes, listed
+ * target FIDs are coalesced by (fid32, a1): the first call is logged
+ * normally, repeats are counted, and synthetic summaries are written
+ * into the continuous ring at every doubling of the call count
+ * (2, 4, 8, ...). Unlisted FIDs get generic coalescing on the same
+ * key: the first EXT_GENERIC_LOG_FIRST occurrences are logged verbatim
+ * (enough to see argument variation), further repeats are counted and
+ * summarized at every doubling. This stops an unknown or unlisted
+ * flooder (e.g. PSCI_CPU_SUSPEND, unknown SiP 0xC2000518; together
+ * 83% of a 2026-12-24 raw dump) from evicting rarer calls from the
+ * continuous ring. NO_COALESCE (filter bit 7) disables both paths.
  */
 u32 loki_el3_ext_filter(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4)
 {
@@ -242,8 +256,9 @@ u32 loki_el3_ext_filter(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4)
 	    (st->filter_mask & LOKI_TRACE_FILTER_NO_COALESCE))
 		return 0U;
 
-	if (!ext_filter_is_target(fid32))
-		return 0U;
+	u32 generic = ext_filter_is_target(fid32) ? 0U : 1U;
+	u32 slot_limit = generic ? EXT_FILTER_GENERIC_SLOTS
+				 : EXT_FILTER_TABLE_SIZE;
 
 	ext_filter_lock();
 	int idx = -1;
@@ -255,11 +270,12 @@ u32 loki_el3_ext_filter(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4)
 		}
 	}
 	if (idx < 0) {
-		for (u32 i = 0U; i < EXT_FILTER_TABLE_SIZE; i++) {
+		for (u32 i = 0U; i < slot_limit; i++) {
 			if (!g_filter[i].used) {
 				idx = (int)i;
 				g_filter[i].fid = fid32;
 				g_filter[i].raw_fid = fid;
+				g_filter[i].generic = generic;
 				g_filter[i].a1 = a1;
 				g_filter[i].total = 0ULL;
 				g_filter[i].pending = 0ULL;
@@ -275,9 +291,10 @@ u32 loki_el3_ext_filter(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4)
 
 	struct ext_filter_entry *e = &g_filter[idx];
 	e->total++;
-	if (e->total == 1ULL) {
+	if (e->total == 1ULL ||
+	    (e->generic && e->total <= EXT_GENERIC_LOG_FIRST)) {
 		ext_filter_unlock();
-		return 0U;	/* log first occurrence */
+		return 0U;	/* log first occurrence(s) */
 	}
 	e->pending++;
 	if ((e->total & (e->total - 1ULL)) == 0ULL) {
