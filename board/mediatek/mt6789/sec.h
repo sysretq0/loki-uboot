@@ -61,6 +61,11 @@ struct loki_sec_cfg {
 int loki_sec_smc(u32 cmd, u64 a1, u64 a2, u64 a3,
 		 u64 *out1, u64 *out2, u64 *out3);
 
+/* DEBUG: issue an arbitrary SiP SMC (fid in x0, a1..a4 in x1..x4),
+ * returns in out[0..3]. No validation: probing only, can hang or
+ * corrupt firmware state. U-Boot only; userspace cannot issue SMCs. */
+void loki_sec_sip_raw(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4, u64 out[4]);
+
 /* Returns 1 if the EL3 hook answers PING, 0 if not. */
 int loki_sec_is_present(void);
 

@@ -8,6 +8,8 @@
  *   sec off           - disable tracing now and persist enabled=0
  *   sec toggle        - flip the persistent config, apply immediately
  *   sec filter <mask> - set SMC filter mask (live + persistent)
+ *   sec sip <fid> [a1 a2 a3 a4]
+ *                       - DEBUG: issue arbitrary SiP SMC, print r0..r3
  *   sec ring [n] [all|secure|normal]
  *                       - dump the early ring (all records, firmware
  *                         loading SMCs) then the last n records from
@@ -339,6 +341,37 @@ static int do_sec(struct cmd_tbl *cmdtp, int flag, int argc,
 		return sec_set_filter(mask);
 	}
 
+	if (!strcmp(argv[1], "sip")) {
+		u64 args[4] = { 0, 0, 0, 0 };
+		u64 out[4];
+		char *end;
+		u32 fid;
+		int i;
+
+		if (argc < 3 || argc > 7)
+			return CMD_RET_USAGE;
+		fid = (u32)simple_strtoul(argv[2], &end, 0);
+		if (end == argv[2])
+			return CMD_RET_USAGE;
+		for (i = 0; i + 3 < argc; i++) {
+			args[i] = simple_strtoull(argv[i + 3], &end, 0);
+			if (end == argv[i + 3])
+				return CMD_RET_USAGE;
+		}
+		printf("sec: DEBUG sip fid=0x%08x a1=%016llx a2=%016llx a3=%016llx a4=%016llx\n",
+		       fid, (unsigned long long)args[0],
+		       (unsigned long long)args[1],
+		       (unsigned long long)args[2],
+		       (unsigned long long)args[3]);
+		loki_sec_sip_raw(fid, args[0], args[1], args[2], args[3], out);
+		printf("sec: r0=%016llx r1=%016llx r2=%016llx r3=%016llx\n",
+		       (unsigned long long)out[0],
+		       (unsigned long long)out[1],
+		       (unsigned long long)out[2],
+		       (unsigned long long)out[3]);
+		return CMD_RET_SUCCESS;
+	}
+
 	if (!strcmp(argv[1], "ring")) {
 		int n = 16;
 		int filter = SEC_RING_ALL;
@@ -368,7 +401,7 @@ static int do_sec(struct cmd_tbl *cmdtp, int flag, int argc,
 	return CMD_RET_USAGE;
 }
 
-U_BOOT_CMD(sec, 4, 1, do_sec,
+U_BOOT_CMD(sec, 7, 1, do_sec,
 	"Loki sec (EL3) SMC tracer control",
 	"status - show hook, tracing state, persistent config\n"
 	"sec on - enable tracing now and persist enabled=1\n"
@@ -376,6 +409,7 @@ U_BOOT_CMD(sec, 4, 1, do_sec,
 	"sec toggle - flip the persistent config, apply immediately\n"
 	"sec filter <mask> - set SMC filter mask (live + persistent);\n"
 	"    bit3=PSCI skip, bit6=secure-world only, bit7=raw/no-coalesce\n"
+	"sec sip <fid> [a1 a2 a3 a4] - DEBUG arbitrary SiP SMC, print r0..r3\n"
 	"sec ring [n] [all|secure|normal] - dump early ring (all) then\n"
 	"    last n continuous-ring records (default 16), filtered by\n"
 	"    world: all (default), secure only, normal only"

@@ -75,6 +75,22 @@ int loki_sec_smc(u32 cmd, u64 a1, u64 a2, u64 a3,
 	return (int)(s32)regs.regs[0];
 }
 
+void loki_sec_sip_raw(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4, u64 out[4])
+{
+	struct pt_regs regs;
+	int i;
+
+	memset(&regs, 0, sizeof(regs));
+	regs.regs[0] = (u64)fid;
+	regs.regs[1] = a1;
+	regs.regs[2] = a2;
+	regs.regs[3] = a3;
+	regs.regs[4] = a4;
+	smc_call(&regs);
+	for (i = 0; i < 4; i++)
+		out[i] = regs.regs[i];
+}
+
 int loki_sec_is_present(void)
 {
 	/* PING returns the magic in out[0], which is loki_sec_smc's
