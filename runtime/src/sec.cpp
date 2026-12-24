@@ -7,7 +7,6 @@
  *   loki sec smc dump [secure|normal|all] [--tail N] [--all]
  *                      [--follow|-f] [--file PATH]
  *   loki sec smc save <FILE>
- *   loki sec sip <fid> [a1 a2 a3 a4]  (DEBUG, unsupported: no SMC from userspace)
  *
  * Sec tracing is for timing: when SMCs happen, in what order.
  * The ring is 512 KiB at 0xBFF40000: 64 KiB early (frozen, holds
@@ -852,9 +851,6 @@ void print_sec_help() {
         "  smc dump --file <PATH> [--tail N] [--all] [secure|normal]\n"
         "                      Dump a saved ring file instead of /dev/mem\n"
         "  smc save <FILE>     Save the live ring (both rings, 512 KiB)\n"
-        "  sip <fid> [a1..a4]  DEBUG generic SiP call: unsupported from\n"
-        "                      userspace (no kernel SMC interface); use\n"
-        "                      U-Boot `sec sip <fid> [a1 a2 a3 a4]`\n"
         "                      to a file, for reading on Android without\n"
         "                      /dev/mem\n"
         "\n"
@@ -942,13 +938,6 @@ int sec_main(int argc, char** argv, const RuntimeOpts& opts) {
         }
         std::fprintf(stderr, "[!] Unknown smc subcommand: %s\n", sub.c_str());
         print_smc_help();
-        return 2;
-    }
-    if (cmd == "sip") {
-        std::fprintf(stderr,
-            "[!] `loki sec sip` unsupported: userspace cannot issue SMCs "
-            "and no kernel SMC ioctl exists in this tree.\n"
-            "    Use U-Boot debug command: sec sip <fid> [a1 a2 a3 a4]\n");
         return 2;
     }
     if (cmd == "-h" || cmd == "--help") {
