@@ -108,4 +108,16 @@ config LOKI_SEC_UNIV_TAP
 	  debug build for ATF/secure-world bring-up; heavier and
 	  noisier than the default SiP-only tap.
 
+config LOKI_HYP
+	bool "Loki hyp — minimal EL2 owner in RKP_NS"
+	default y
+	depends on LOKI_SEC
+	help
+	  Build the `loki_hyp` subpartition and let the stock-LK stub
+	  stage it into RKP_NS (0xD0200000). On the Android path the
+	  EL3 hook redirects MTK_SIP_KERNEL_BOOT to the EL2 hyp entry;
+	  the hyp drops the kernel to EL1h and keeps a persistent boot
+	  record in the reserved RKP_NS tail. The U-Boot path stays
+	  EL2 native and does not load or enable hyp.
+
 endmenu

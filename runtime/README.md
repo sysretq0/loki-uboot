@@ -6,8 +6,9 @@ persistent sec config. It runs on mainline Linux (with
 `/dev/mem`) and on Android (without `/dev/mem`, from a saved
 ring file).
 
-This fork has sec only. Hyp, init, pmsg, mmio, logs, collect,
-dtsmap, and the rest of old Loki are retired and not ported.
+This fork has sec and a minimal EL2 `loki_hyp`. Init, pmsg, mmio,
+logs, collect, dtsmap, and the rest of old Loki are retired and not
+ported.
 
 ## Build
 
@@ -36,8 +37,10 @@ loki sec smc dump secure          # only secure-world SMCs (NS flag clear)
 loki sec smc dump normal          # only normal-world SMCs (NS flag set)
 loki sec smc dump --tail 50       # last 50 continuous-ring records
 loki sec smc dump --all           # all continuous-ring records
+loki sec smc dump --verify         # validate header/record CRC32 + seq
 loki sec smc dump --follow        # stream new records until Ctrl+C
 loki sec smc dump --file ring.bin # dump a saved ring file
+loki sec smc dump --file ring.bin --verify  # CRC/seq/boot_id verify
 loki sec smc save ring.bin        # save the live ring to a file
 ```
 
@@ -58,22 +61,24 @@ argument).
 512 KiB at physical address 0xBFF40000, ends at 0xBFFC0000,
 before the ATF log at 0xC0000000, no overlap.
 
-- Early ring: 64 KiB at ring base. 682 records. Frozen after
+- Early ring: 64 KiB at ring base. 584 records. Frozen after
   early boot. Holds the firmware loading SMCs (SCP, SPM,
   modem). Never overwritten.
-- Continuous ring: 448 KiB at ring base + 64 KiB. 4778 records.
+- Continuous ring: 448 KiB at ring base + 64 KiB. 4094 records.
   Circular. Always recording. Overwrites the oldest entries.
 
-Each record is 96 bytes (v3): cntpct (u64), fid (u32), cpu (u16),
-flags (u16), a1..a4 (u64), r0..r3 (u64). The flags field has
+Each record is 112 bytes (v4): cntpct (u64), fid (u32), cpu (u16),
+flags (u16), a1..a4 (u64), r0..r3 (u64), elr/spsr (u64), seq (u64),
+boot_id (u32), crc32 (u32). The flags field has
 the NS flag at bit 2: 1 is normal world (EL1/EL2, U-Boot and
 the kernel), 0 is secure world (EL3, TEE). The EARLY flag is
 bit 3. Bits 8..11 mark untouched return registers r0..r3
 (the handler left the caller's input value in that register).
 Bit 7 marks a pre-call record with no return values. The
-header is 64 bytes: magic "SMCL" (0x4C434D53), version 2,
-capacity, rec_size 96, write_seq, filter_mask, flags,
-boot_cntpct.
+header is 128 bytes (v4): magic "SMCL" (0x4C434D53), version 4,
+capacity, rec_size 112, boot_cntpct/boot_id, identity CRC, Stage-2
+attach metadata, hyp reservation, write_seq, filter_mask, flags.
+Header CRC covers bytes 0..31; each record CRC32 covers bytes 0..103.
 
 Compact output is the default. `--full` prints one key=value
 line per record (all args and returns), `--summary` groups by
@@ -168,8 +173,11 @@ flow applies.
 
 - Only sec is implemented in this fork's runtime. The following
   modules from the old Loki architecture are not implemented here:
-  hyp, init, pmsg, mmio, logs, collect, dtsmap, fwmap, crash,
+  init, pmsg, mmio, logs, collect, dtsmap, fwmap, crash,
   spm, sramrom, tee_scan, Stage-2 commands.
+- `loki_hyp` is a passive EL2 owner (boot record in RKP_NS, EL1 drop,
+  ring presence/heartbeat). EL2 SMC trapping/forwarding and previous-
+  boot ring snapshots are not implemented yet.
 - `sec status` cannot tell tracing on/off directly: userspace
   cannot issue SMCs. It reads write_seq twice; if it advances,
   the hook is logging. If the ring is empty, status says so.

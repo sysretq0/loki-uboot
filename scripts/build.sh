@@ -112,6 +112,17 @@ else
     echo "== EL3 sec hook skipped (CONFIG_LOKI_SEC is not set) =="
 fi
 
+HYP_ENABLED=0
+if grep -q "^CONFIG_LOKI_HYP=y" "$OUT/.config" 2>/dev/null; then
+    HYP_ENABLED=1
+fi
+if [ "$HYP_ENABLED" = 1 ]; then
+    echo "== Building EL2 loki_hyp (CONFIG_LOKI_HYP=y) =="
+    make -C "$REPO/loki/hyp" CROSS_COMPILE="$CROSS_COMPILE" BUILD_DIR="$OUT/hyp"
+else
+    echo "== EL2 loki_hyp skipped (CONFIG_LOKI_HYP is not set) =="
+fi
+
 UBOOT_BIN="$OUT/u-boot.bin"
 SIZE=$(wc -c < "$UBOOT_BIN")
 echo "== Built $UBOOT_BIN ($SIZE bytes) =="
@@ -144,6 +155,13 @@ if [ "$SEC_ENABLED" = 1 ]; then
         exit 1
     }
     SEC_CAVE_ARGS=(--sec-cave "$OUT/sec/bl2_ext_cave.bin" --sec-bin "$OUT/sec/el3_ext.bin")
+fi
+if [ "$HYP_ENABLED" = 1 ]; then
+    [ -f "$OUT/hyp/loki_hyp.bin" ] || {
+        echo "FATAL: $OUT/hyp/loki_hyp.bin is missing. Hyp must be built before pack." >&2
+        exit 1
+    }
+    SEC_CAVE_ARGS+=(--hyp-bin "$OUT/hyp/loki_hyp.bin")
 fi
 PACKED="$OUT/lk_loki.img"
 PACK_EXTRA_ARGS=()

@@ -271,6 +271,12 @@ int loki_stub_load_sec(uint8_t *dst, uint32_t max_sz,
 	return loki_stub_load_subpart("loki_sec", dst, max_sz, out_payload_sz, out_crc);
 }
 
+int loki_stub_load_hyp_subpart(uint8_t *dst, uint32_t max_sz,
+		       uint32_t *out_payload_sz, uint32_t *out_crc)
+{
+	return loki_stub_load_subpart("loki_hyp", dst, max_sz, out_payload_sz, out_crc);
+}
+
 /* Read the persistent sec filter mask from the `para` partition.
  * The 24-byte config (little-endian LKE3) lives at offset 0; CRC32
  * covers the first 20 bytes. Invalid/missing/disabled config falls

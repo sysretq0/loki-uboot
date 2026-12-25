@@ -148,6 +148,10 @@ void loki_smc_name(u32 fid, char *buf, size_t len)
 	u16 lo = (u16)(fid & 0xFFFFU);
 	size_t i;
 
+	if (fid == 0x4C4B4D4BU) {	/* LOKI_EL3_FID_MARK, record-only */
+		snprintf(buf, len, "LOKI_MARK");
+		return;
+	}
 	if (hi == 0x82000000U || hi == 0xC2000000U) {
 		for (i = 0; i < ARRAY_SIZE(sip_smc_names); i++) {
 			if (sip_smc_names[i].lo == lo) {

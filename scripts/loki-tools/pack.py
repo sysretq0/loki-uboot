@@ -243,7 +243,8 @@ def make_loki_subpart(raw_payload, build_id, maddr=0, name=mkimg.LOKI_SUBPART_NA
 
 def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
          allow_no_cert=False, allow_no_patches=False, stub_path=None,
-         sec_cave_path=None, sec_bin_path=None, no_display=False):
+         sec_cave_path=None, sec_bin_path=None, no_display=False,
+         hyp_bin_path=None):
     data = load_board(board)
     container_size = parse_int(data["container_size"])
 
@@ -293,12 +294,29 @@ def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
             raise PackError("el3_ext.bin is %d bytes, over budget %d"
                             % (len(sec_raw), ext_max))
 
+    hyp_raw = b""
+    if hyp_bin_path:
+        hyp_cfg = data.get("hyp") or {}
+        if "load_addr" not in hyp_cfg or "max_size" not in hyp_cfg:
+            raise PackError("board '%s' lacks hyp config for --hyp-bin" % board)
+        hyp_max = parse_int(hyp_cfg["max_size"])
+        with open(hyp_bin_path, "rb") as f:
+            hyp_raw = f.read()
+        if len(hyp_raw) < 16 or hyp_raw[4:8] != b"LKH2":
+            raise PackError("loki_hyp.bin missing LKH2 header: %s" % hyp_bin_path)
+        if len(hyp_raw) > hyp_max:
+            raise PackError("loki_hyp.bin is %d bytes, over budget %d"
+                            % (len(hyp_raw), hyp_max))
+
     stock = Container.parse(stock_raw)
     if stock.has("loki"):
         raise PackError("stock container already has a 'loki' subpartition")
     if stock.has(mkimg.LOKI_SEC_SUBPART_NAME):
         raise PackError("stock container already has a '%s' subpartition"
                         % mkimg.LOKI_SEC_SUBPART_NAME)
+    if stock.has(mkimg.LOKI_HYP_SUBPART_NAME):
+        raise PackError("stock container already has a '%s' subpartition"
+                        % mkimg.LOKI_HYP_SUBPART_NAME)
     if stock.find_subpartition("lk") is None:
         raise PackError("stock container needs a 'lk' subpartition")
 
@@ -369,7 +387,11 @@ def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
     if sec_raw:
         sec_blob_aligned = ((mkimg.LOKI_HEADER.size + len(sec_raw) + 15) // 16) * 16
         sec_occupied = mkimg.MKIMG_HDR_SZ + sec_blob_aligned
-    available = (container_size - occupied - sec_occupied -
+    hyp_occupied = 0
+    if hyp_raw:
+        hyp_blob_aligned = ((mkimg.LOKI_HEADER.size + len(hyp_raw) + 15) // 16) * 16
+        hyp_occupied = mkimg.MKIMG_HDR_SZ + hyp_blob_aligned
+    available = (container_size - occupied - sec_occupied - hyp_occupied -
                  mkimg.MKIMG_HDR_SZ - mkimg.LOKI_HEADER.size)
     available = (available // 16) * 16
     if len(uboot_raw) > available:
@@ -393,6 +415,10 @@ def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
         ext_maddr = parse_int(data["el3"]["ext_load_addr"]) & 0xFFFFFFFF
         subparts.append(make_loki_subpart(sec_raw, build_id, maddr=ext_maddr,
                                           name=mkimg.LOKI_SEC_SUBPART_NAME))
+    if hyp_raw:
+        hyp_maddr = parse_int(data["hyp"]["load_addr"]) & 0xFFFFFFFF
+        subparts.append(make_loki_subpart(hyp_raw, build_id, maddr=hyp_maddr,
+                                          name=mkimg.LOKI_HYP_SUBPART_NAME))
 
     Container(subparts).normalize_list_end()
     blob = Container(subparts).to_bytes()
@@ -408,8 +434,11 @@ def pack(board, stock_path, out_path, uboot_path, strict_sha=False,
         f.write(blob)
     sec_msg = (", %s %d bytes" % (mkimg.LOKI_SEC_SUBPART_NAME, len(sec_raw))
                if sec_raw else "")
+    hyp_msg = (", %s %d bytes" % (mkimg.LOKI_HYP_SUBPART_NAME, len(hyp_raw))
+               if hyp_raw else "")
     print("pack.py: %s packed (subpartition, build_id=%s, %d bytes, "
-          "u-boot %d bytes%s)" % (board, build_id, len(blob), len(uboot_raw), sec_msg))
+          "u-boot %d bytes%s%s)" % (board, build_id, len(blob), len(uboot_raw),
+                                     sec_msg, hyp_msg))
     return build_id
 
 
@@ -539,6 +568,24 @@ def verify(board, path):
         print("verify: %s OK (%d bytes, maddr=0x%08x, build_id match)"
               % (sec_name, sec_sz, sec_maddr))
 
+    hyp_name = mkimg.LOKI_HYP_SUBPART_NAME
+    if hyp_name in cont.names():
+        hyp_cfg = data.get("hyp") or {}
+        hyp_budget = parse_int(hyp_cfg["max_size"])
+        hyp_expected_maddr = parse_int(hyp_cfg["load_addr"]) & 0xFFFFFFFF
+        hyp_bid, hyp_off, hyp_sz, hyp_raw_sp, hyp_maddr = \
+            _verify_loki_subpart(cont, hyp_name, hyp_budget)
+        if hyp_bid != build_id:
+            raise PackError("verify: '%s' build_id mismatch (%s != %s)"
+                            % (hyp_name, hyp_bid.hex(), build_id.hex()))
+        if hyp_maddr != hyp_expected_maddr:
+            raise PackError("verify: '%s' maddr 0x%08x != expected 0x%08x"
+                            % (hyp_name, hyp_maddr, hyp_expected_maddr))
+        if hyp_sz < 16 or hyp_raw_sp[hyp_off + 4:hyp_off + 8] != b"LKH2":
+            raise PackError("verify: '%s' payload missing LKH2 hyp header" % hyp_name)
+        print("verify: %s OK (%d bytes, maddr=0x%08x, build_id match)"
+              % (hyp_name, hyp_sz, hyp_maddr))
+
     print("verify: %s OK (subpartition, build_id sha256 %s, u-boot %d bytes)"
           % (board, build_id.hex(), pay_sz))
     return True
@@ -553,6 +600,7 @@ def main(argv=None):
     ap.add_argument("--stub", help="loki-stub.bin to inject into the LK cave")
     ap.add_argument("--sec-cave", help="bl2_ext_cave.bin to inject into bl2_ext (EL3 hook)")
     ap.add_argument("--sec-bin", help="el3_ext.bin to pack as the 'loki_sec' subpartition")
+    ap.add_argument("--hyp-bin", help="loki_hyp.bin to pack as the 'loki_hyp' subpartition")
     ap.add_argument("--no-display-init", action="store_true",
                     help="patch stock LK display/bootlogo init to return early")
     ap.add_argument("--verify", metavar="FILE", help="verify a packed container")
@@ -577,7 +625,8 @@ def main(argv=None):
              stub_path=args.stub,
              sec_cave_path=args.sec_cave,
              sec_bin_path=args.sec_bin,
-             no_display=args.no_display_init)
+             no_display=args.no_display_init,
+             hyp_bin_path=args.hyp_bin)
         return 0
     except (PackError, MkimgError, patches.PatchVerificationError,
             cert2.Cert2VerificationError) as e:

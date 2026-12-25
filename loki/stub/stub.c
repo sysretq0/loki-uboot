@@ -26,7 +26,10 @@
  *   identity PT at 0x601F0000, dcache clean, live framebuffer
  *   from OVL0, then 0xFE007000 fallback, WDT_NONRST
  *   0xCAFE0001, WDT restart in hardware, then arch_mmu_off_jump().
- *   No stock firmware load in v1. No hyp.
+ *   No stock firmware load in v1. On the stock-LK/Android path the
+ *   stub also stages the minimal `loki_hyp` EL2 payload into RKP_NS,
+ *   then returns to LK; EL3 redirects LK's KERNEL_BOOT handoff to it.
+ *   The U-Boot path does not load or enable hyp.
  */
 #include "stub.h"
 #include "board.h"
@@ -103,6 +106,40 @@ static int loki_stub_load_el3_ext(void)
 	return (int)r;
 }
 
+/*
+ * Stock-LK/Android path only: load `loki_hyp` from the same lk slot,
+ * stage it into RKP_NS through EL3 (destination bit31=1 selects MT_NS),
+ * then register the entry with HYP_CTRL. EL3 redirects the later
+ * MTK_SIP_KERNEL_BOOT handoff to that EL2 entry. On any failure the
+ * stock LK path continues untouched.
+ */
+static int loki_stub_attach_hyp(void)
+{
+	uint32_t hyp_sz = 0, hyp_crc = 0;
+	uint64_t stage_va = LOKI_CHAINLOAD_PHYS_BASE + LOKI_LK_VIRT_OFFSET;
+
+	if ((uint32_t)loki_sip_cmd(LOKI_EL3_CMD_PING, 0, 0, 0) != LOKI_EL3_MAGIC)
+		return 0;
+
+	int rc = loki_stub_load_hyp_subpart((uint8_t *)(uintptr_t)stage_va,
+					    LOKI_BOARD_HYP_MAX_SIZE, &hyp_sz, &hyp_crc);
+	if (rc != 0)
+		return rc;
+	if (*(volatile uint32_t *)(uintptr_t)(stage_va + 4) != 0x32484B4CU)
+		return -2;
+
+	uint32_t copy_len = (hyp_sz + 3U) & ~3U;
+	arch_dcache_clean_range(stage_va, copy_len);
+
+	long r = loki_sip_cmd(LOKI_EL3_CMD_STAGE_COPY, LOKI_BOARD_HYP_LOAD_PHYS,
+			      LOKI_CHAINLOAD_PHYS_BASE, copy_len);
+	if (r != 0)
+		return (int)r;
+
+	r = loki_sip_cmd(LOKI_EL3_CMD_HYP_CTRL, 1, LOKI_BOARD_HYP_LOAD_PHYS, 0);
+	return (int)r;
+}
+
 static void arch_prepare_identity_pt(uint64_t pt_virt)
 {
 	volatile uint64_t *pgt = (volatile uint64_t *)pt_virt;
@@ -131,8 +168,13 @@ int loki_stub_main(void)
 
 	/* Intercept first. No payload load before the decision. */
 	entry = loki_entry();
-	if (entry == LOKI_RETURN_TO_LK)
+	if (entry == LOKI_RETURN_TO_LK) {
+		/* Stock-LK/Android path: stage EL2 hyp before LK calls
+		 * MTK_SIP_KERNEL_BOOT. U-Boot path stays EL2 native and
+		 * never loads or enables hyp. */
+		(void)loki_stub_attach_hyp();
 		return 0;
+	}
 
 	/* Trigger held. Only now load the payload. */
 	int rc = loki_stub_load_loki((uint8_t *)(uintptr_t)(LOKI_CHAINLOAD_PHYS_BASE + LOKI_LK_VIRT_OFFSET),

@@ -32,13 +32,13 @@ CC := $(CROSS_COMPILE)gcc
 LD := $(CROSS_COMPILE)ld
 OBJCOPY := $(CROSS_COMPILE)objcopy
 
-CFLAGS := -Os -fno-pie -fno-pic -mgeneral-regs-only -mstrict-align \
+CFLAGS := -Os -fno-pie -fno-pic -fomit-frame-pointer -mgeneral-regs-only -mstrict-align \
 	-ffreestanding -nostdlib -nostartfiles -Wall -Werror \
-	-march=armv8-a -mcpu=generic \
+	-march=armv8-a+crc -mcpu=generic \
 	-I. -Itargets/$(TARGET)
 ASFLAGS := -fno-pie -fno-pic -mgeneral-regs-only -mstrict-align \
 	-ffreestanding -nostdlib -nostartfiles -Wall -Werror \
-	-march=armv8-a -mcpu=generic \
+	-march=armv8-a+crc -mcpu=generic \
 	-I. -Itargets/$(TARGET)
 
 ifeq ($(LOKI_UNIV_TAP),1)

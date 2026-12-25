@@ -202,12 +202,12 @@ static int sec_rec_matches(const u64 *rec, int filter)
 static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
 			 int n, int filter)
 {
-	u64 hdr[12];
-	u64 rec[12];
+	u64 hdr[16];
+	u64 rec[16];
 	u64 write_seq, start, seq;
 	int ret;
 
-	ret = sec_read_rec(base_off, hdr);
+	ret = loki_sec_ring_read(base_off, hdr, LOKI_SEC_RING_HDR_SIZE);
 	if (ret) {
 		printf("sec: read %s header failed: %d\n", name, ret);
 		return CMD_RET_FAILURE;
@@ -217,7 +217,7 @@ static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
 		       name, (u32)hdr[0]);
 		return CMD_RET_FAILURE;
 	}
-	write_seq = hdr[2];	/* write_seq (hdr[1] = capacity|rec_size) */
+	write_seq = hdr[7];	/* offset 56 in the 128-byte v4 header */
 	if (write_seq == 0) {
 		printf("sec: %s ring empty\n", name);
 		return CMD_RET_SUCCESS;
@@ -234,7 +234,8 @@ static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
 		printf("seq      cntpct       fid      NS  cpu  a1                 r0                 name\n");
 		for (seq = start; seq < write_seq; seq++) {
 			u64 slot = seq % capacity;
-			u64 off = base_off + 64U + slot * LOKI_SEC_RING_REC_SIZE;
+			u64 off = base_off + LOKI_SEC_RING_HDR_SIZE +
+				  slot * LOKI_SEC_RING_REC_SIZE;
 			ret = sec_read_rec(off, rec);
 			if (ret) {
 				printf("sec: read %s record %llu failed: %d\n",
@@ -256,7 +257,8 @@ static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
 
 		for (seq = write_seq; seq > start && count < n; seq--) {
 			u64 slot = (seq - 1) % capacity;
-			u64 off = base_off + 64U + slot * LOKI_SEC_RING_REC_SIZE;
+			u64 off = base_off + LOKI_SEC_RING_HDR_SIZE +
+				  slot * LOKI_SEC_RING_REC_SIZE;
 			ret = sec_read_rec(off, rec);
 			if (ret) {
 				printf("sec: read %s record %llu failed: %d\n",
@@ -275,7 +277,8 @@ static int sec_dump_ring(u64 base_off, u64 capacity, const char *name,
 		printf("seq      cntpct       fid      NS  cpu  a1                 r0                 name\n");
 		for (i = count - 1; i >= 0; i--) {
 			u64 slot = seqs[i] % capacity;
-			u64 off = base_off + 64U + slot * LOKI_SEC_RING_REC_SIZE;
+			u64 off = base_off + LOKI_SEC_RING_HDR_SIZE +
+				  slot * LOKI_SEC_RING_REC_SIZE;
 			ret = sec_read_rec(off, rec);
 			if (ret) {
 				printf("sec: read %s record %llu failed: %d\n",
@@ -365,10 +368,34 @@ static int do_sec(struct cmd_tbl *cmdtp, int flag, int argc,
 		return do_sec_ring(n, filter);
 	}
 
+	if (!strcmp(argv[1], "mark")) {
+		char *end;
+		u32 source, payload;
+		u64 seq = 0;
+		int ret;
+
+		if (argc != 4)
+			return CMD_RET_USAGE;
+		source = (u32)simple_strtoul(argv[2], &end, 0);
+		if (end == argv[2])
+			return CMD_RET_USAGE;
+		payload = (u32)simple_strtoul(argv[3], &end, 0);
+		if (end == argv[3])
+			return CMD_RET_USAGE;
+		ret = loki_sec_mark(source, payload, &seq);
+		if (ret) {
+			printf("sec: mark failed: %d\n", ret);
+			return CMD_RET_FAILURE;
+		}
+		printf("sec: mark recorded seq=%llu source=%u payload=0x%08x\n",
+		       (unsigned long long)seq, source, payload);
+		return CMD_RET_SUCCESS;
+	}
+
 	return CMD_RET_USAGE;
 }
 
-U_BOOT_CMD(sec, 4, 1, do_sec,
+U_BOOT_CMD(sec, 5, 1, do_sec,
 	"Loki sec (EL3) SMC tracer control",
 	"status - show hook, tracing state, persistent config\n"
 	"sec on - enable tracing now and persist enabled=1\n"
@@ -378,5 +405,6 @@ U_BOOT_CMD(sec, 4, 1, do_sec,
 	"    bit3=PSCI skip, bit6=secure-world only, bit7=raw/no-coalesce\n"
 	"sec ring [n] [all|secure|normal] - dump early ring (all) then\n"
 	"    last n continuous-ring records (default 16), filtered by\n"
-	"    world: all (default), secure only, normal only"
+	"    world: all (default), secure only, normal only\n"
+	"sec mark <source> <payload> - append a MARK record (v4 CRC/seq)\n"
 );

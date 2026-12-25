@@ -40,6 +40,7 @@
 #define LOKI_EL3_CMD_TRACE_CTRL		1U
 #define LOKI_EL3_CMD_STAGE_COPY		8U
 #define LOKI_EL3_CMD_EXT_LOAD		9U
+#define LOKI_EL3_CMD_HYP_CTRL		12U
 #define LOKI_EL3_MAGIC			0x4C4F4B49U
 #define LOKI_EL3_FILTER_DEFAULT		0xFU
 #define LOKI_EL3_FLAG_ALLOW_OS_CTRL	2U
@@ -54,6 +55,8 @@ int loki_stub_main(void);
 int loki_stub_load_loki(uint8_t *dst, uint32_t max_sz,
 			uint32_t *out_payload_sz, uint32_t *out_crc);
 int loki_stub_load_sec(uint8_t *dst, uint32_t max_sz,
+		       uint32_t *out_payload_sz, uint32_t *out_crc);
+int loki_stub_load_hyp_subpart(uint8_t *dst, uint32_t max_sz,
 		       uint32_t *out_payload_sz, uint32_t *out_crc);
 uint32_t loki_stub_read_filter_mask(void);
 void loki_stub_chainload(uint32_t payload_sz);

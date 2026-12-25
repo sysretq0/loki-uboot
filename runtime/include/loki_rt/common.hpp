@@ -48,10 +48,10 @@ constexpr uint64_t kRingPhys = 0xBFF40000ULL;
 constexpr uint64_t kAtfLogBase = 0xBFE00000ULL;
 constexpr uint32_t kRingSize = LOKI_EL3_RING_SIZE;          // 512 KiB
 constexpr uint32_t kEarlySize = LOKI_EL3_EARLY_SIZE;        // 64 KiB
-constexpr uint32_t kEarlyCapacity = LOKI_EL3_EARLY_CAPACITY;  // 818 (80 B)
+constexpr uint32_t kEarlyCapacity = LOKI_EL3_EARLY_CAPACITY;  // v4 112 B
 constexpr uint32_t kContOff = LOKI_EL3_CONT_OFF;            // 64 KiB
 constexpr uint32_t kContSize = LOKI_EL3_CONT_SIZE;          // 448 KiB
-constexpr uint32_t kContCapacity = LOKI_EL3_CONT_CAPACITY;    // 5733 (80 B)
+constexpr uint32_t kContCapacity = LOKI_EL3_CONT_CAPACITY;    // v4 112 B
 
 constexpr double kDefaultCntfrqHz = 13000000.0;
 

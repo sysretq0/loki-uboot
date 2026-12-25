@@ -36,9 +36,9 @@ _start:
 
 loki_el3_sip_entry:
 	/* bl2_ext zeroes the 64-byte EL3 state at install time, before BL31. */
+#ifndef LOKI_EL3_UNIV_SMC_TAP
 	mov	x8, #(LOKI_EL3_BL31_STATE_ADDR & 0xffff)
 	movk	x8, #((LOKI_EL3_BL31_STATE_ADDR >> 16) & 0xffff), lsl #16
-#ifndef LOKI_EL3_UNIV_SMC_TAP
 	/* Auto-init the tracer once, at the first SIP call after BL31 is up. */
 	ldr	w9, [x8, #12]		/* state->flags */
 	tbnz	w9, #31, .Lauto_init_done
@@ -83,7 +83,7 @@ loki_el3_sip_entry:
 	mov	x8, #(LOKI_EL3_UBOOT_PHYS_BASE & 0xffff)
 	movk	x8, #((LOKI_EL3_UBOOT_PHYS_BASE >> 16) & 0xffff), lsl #16
 	cmp	x1, x8
-	b.ne	.Lcheck_trace
+	b.ne	.Ltry_hyp_handoff
 	mov	x8, #(LOKI_EL3_BL31_STATE_ADDR & 0xffff)
 	movk	x8, #((LOKI_EL3_BL31_STATE_ADDR >> 16) & 0xffff), lsl #16
 	ldr	w9, [x8, #56]
@@ -91,11 +91,38 @@ loki_el3_sip_entry:
 	mov	w9, #1				/* LOKI_BOOT_STAGE_UBOOT */
 	str	w9, [x8, #56]
 	dmb	ishst
+	b	.Lcheck_trace
+
+	/*
+	 * Stock LK is EL1h. Redirect its KERNEL_BOOT handoff so BL31 erets
+	 * to the Loki EL2 hyp entry instead of the kernel entry at EL1h.
+	 * The real entry/args are saved in the mapped ring tail page; the
+	 * hyp drops to EL1h after taking ownership of EL2/RKP_NS. The stub
+	 * only enables this for the stock-LK/Android path, never U-Boot.
+	 */
+.Ltry_hyp_handoff:
+	cbz	x4, .Lcheck_trace
+	mov	x8, #(LOKI_EL3_BL31_STATE_ADDR & 0xffff)
+	movk	x8, #((LOKI_EL3_BL31_STATE_ADDR >> 16) & 0xffff), lsl #16
+	ldr	w9, [x8, #0x48]		/* state->hyp_enabled */
+	cbz	w9, .Lcheck_trace
+	ldr	x9, [x8, #0x40]		/* state->hyp_entry */
+	cbz	x9, .Lcheck_trace
+	mov	x10, #(LOKI_EL3_HYP_BOOT_INFO_PA & 0xffff)
+	movk	x10, #((LOKI_EL3_HYP_BOOT_INFO_PA >> 16) & 0xffff), lsl #16
+	mov	w11, #(LOKI_HYP_BOOT_MAGIC & 0xffff)
+	movk	w11, #((LOKI_HYP_BOOT_MAGIC >> 16) & 0xffff), lsl #16
+	str	w11, [x10, #0]
+	str	wzr, [x10, #4]
+	stp	x1, x2, [x10, #8]	/* real_entry, real_arg0 */
+	stp	x3, x4, [x10, #24]	/* real_arg1, real_aarch64 */
+	dmb	sy
+	mov	x1, x9			/* redirect EL3->EL2 handoff */
 
 .Lcheck_trace:
 #ifdef LOKI_EL3_UNIV_SMC_TAP
 	/* Universal tap logs after the stock handler; still resume stock SIP. */
-	b	.Lcall_stock_sip
+	/* (fall through to .Lcall_stock_sip) */
 #else
 	/* Trace only once tracing is enabled AND the ring is mapped. */
 	mov	x8, #(LOKI_EL3_BL31_STATE_ADDR & 0xffff)

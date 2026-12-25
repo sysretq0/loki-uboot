@@ -30,13 +30,14 @@
 /* Ring geometry. Must match the EL3 hook. */
 #define LOKI_SEC_RING_PHYS		0xBFF40000ULL
 #define LOKI_SEC_RING_SIZE		0x00080000U	/* 512 KiB */
-#define LOKI_SEC_RING_VERSION		3U
-#define LOKI_SEC_RING_REC_SIZE		96U		/* r0..r3 + elr/spsr */
+#define LOKI_SEC_RING_VERSION		4U
+#define LOKI_SEC_RING_HDR_SIZE		128U
+#define LOKI_SEC_RING_REC_SIZE		112U		/* seq + boot_id + crc32 */
 #define LOKI_SEC_EARLY_SIZE		0x00010000U	/* 64 KiB */
-#define LOKI_SEC_EARLY_CAPACITY		((LOKI_SEC_EARLY_SIZE - 64U) / LOKI_SEC_RING_REC_SIZE)
+#define LOKI_SEC_EARLY_CAPACITY		((LOKI_SEC_EARLY_SIZE - LOKI_SEC_RING_HDR_SIZE) / LOKI_SEC_RING_REC_SIZE)
 #define LOKI_SEC_CONT_OFF		LOKI_SEC_EARLY_SIZE
 #define LOKI_SEC_CONT_SIZE		(LOKI_SEC_RING_SIZE - LOKI_SEC_EARLY_SIZE)
-#define LOKI_SEC_CONT_CAPACITY		((LOKI_SEC_CONT_SIZE - 64U) / LOKI_SEC_RING_REC_SIZE)
+#define LOKI_SEC_CONT_CAPACITY		((LOKI_SEC_CONT_SIZE - LOKI_SEC_RING_HDR_SIZE) / LOKI_SEC_RING_REC_SIZE)
 
 /* Default SMC filter: skip the noisy LPM, DCM, WDT and PSCI SMCs. Single
  * source of truth: board sec.c, cmd/sec.c, and cmd/loki_fw.c all
@@ -101,5 +102,9 @@ int loki_sec_lock_os(void);
 /* Open/close BL31's LK-stage firmware SMC gate (0x482436b8).
  * Returns 0 on success, negative on error. */
 int loki_sec_fw_gate(int enable);
+
+/* Append a marker record. Returns 0 on success, negative on error;
+ * *seq_out receives the new continuous-ring sequence when non-NULL. */
+int loki_sec_mark(u32 source, u32 payload, u64 *seq_out);
 
 #endif /* LOKI_SEC_H */

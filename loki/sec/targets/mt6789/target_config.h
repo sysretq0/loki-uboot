@@ -49,11 +49,27 @@
 /* SMC trace ring: 512 KiB at 0xBFF40000 inside atf-log-reserved.
  * Early ring: 64 KiB at ring base. Continuous ring: 448 KiB at base + 64 KiB.
  */
-#define LOKI_EL3_RING_PHYS			0xBFF40000ULL
-#define LOKI_EL3_RING_MT_ATTR			0x19U
+#define LOKI_EL3_RING_PHYS		0xBFF40000ULL
+/* Ring map includes one extra page after the ring for the EL3->EL2
+ * boot handoff record at 0xBFFC0000. */
+#define LOKI_EL3_RING_MAP_SIZE		(LOKI_EL3_RING_SIZE + 0x00001000U)
+/* TF-A v2.4: 0x19 = MT_NON_CACHEABLE | MT_RW | MT_NS. The ring is
+ * non-cacheable outer-shareable normal memory; no cache maintenance
+ * is needed for record visibility. */
+#define LOKI_EL3_RING_MT_ATTR		0x19U
 #define LOKI_EL3_ATF_LOG_BASE			0xBFE00000ULL
 #define LOKI_EL3_ATF_LOG_MAGIC			0xDB2AB1E8U
 #define LOKI_EL3_ATF_LOG_MIN_SIZE		0x00200000U
+
+/* EL3->EL2 Loki hyp handoff. Hyp is loaded by the stock-LK stub into
+ * RKP_NS (0xD0200000), which is reserved no-map in the kernel. The
+ * boot record lives in the mapped page immediately after the SMC ring. */
+#define LOKI_EL3_HYP_BOOT_INFO_PA		0xBFFC0000ULL
+#define LOKI_EL3_HYP_LOAD_PHYS		0xD0200000ULL
+#define LOKI_EL3_HYP_MAX_SIZE		0x00020000U	/* 128 KiB */
+#define LOKI_EL3_HYP_PERSIST_PA		0xD03D0000ULL	/* RKP_NS tail */
+#define LOKI_EL3_HYP_PERSIST_SIZE		0x00030000U	/* 192 KiB */
+#define LOKI_HYP_BOOT_MAGIC			0x50484B4CU	/* "LKHP" */
 
 /* Kernel/sideband noisy FIDs coalesced by Stage-2 after freeze.
  * Compare against fid32 = fid & 0xBFFFFFFF (bit 30 cleared). The first
@@ -69,6 +85,7 @@
 #define LOKI_EL3_FID_TINYSYS_SCP32	0x82000528U
 #define LOKI_EL3_FID_TEE_SECMEM32	0x82000045U
 #define LOKI_EL3_FID_IOMMU_SEC32	0x82000514U
+#define LOKI_EL3_FID_KERNEL_0518_32	0x82000518U	/* dominant unnamed kernel SMC in verified trace */
 
 /* Noisy SoC-specific SiP FIDs filtered by LOKI_TRACE_FILTER_* */
 #define LOKI_EL3_FID_LPM64			0xC2000507U

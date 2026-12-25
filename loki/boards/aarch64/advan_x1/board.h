@@ -90,6 +90,12 @@
 #define LOKI_BOARD_EL3_EXT_BASE		0x48300000ULL
 #define LOKI_BOARD_EL3_EXT_MAX_SIZE	0x00040000U
 
+/* Loki EL2 hyp (`loki_hyp` subpartition): stock-LK stub loads it into
+ * RKP_NS (0xD0200000..0xD0400000, kernel no-map) only for the Android
+ * path; EL3 redirects the KERNEL_BOOT handoff to it. */
+#define LOKI_BOARD_HYP_LOAD_PHYS	0xD0200000ULL
+#define LOKI_BOARD_HYP_MAX_SIZE		0x00020000U
+
 #define LOKI_LK_BIO_OPEN_BY_LABEL	0xFFFF000050F55D7CULL
 #define LOKI_LK_BIO_READ		0xFFFF000050F55E08ULL
 #define LOKI_LK_BIO_CLOSE		0xFFFF000050F55D0CUL

@@ -32,6 +32,7 @@
 #define LOKI_EL3_CMD_STAGE_COPY		8U
 #define LOKI_EL3_CMD_EXT_LOAD		9U
 #define LOKI_EL3_CMD_LOCK_OS		10U
+#define LOKI_EL3_CMD_MARK		11U
 #define LOKI_EL3_MAGIC			0x4C4F4B49U
 #define LOKI_EL3_ST_EXT_LOADED		(1U << 4)
 
@@ -99,6 +100,16 @@ int loki_sec_fw_gate(int enable)
 {
 	return loki_sec_smc(LOKI_EL3_CMD_FW_GATE, enable ? 1ULL : 0ULL, 0, 0,
 			    NULL, NULL, NULL);
+}
+
+int loki_sec_mark(u32 source, u32 payload, u64 *seq_out)
+{
+	u64 seq = 0;
+	int rc = loki_sec_smc(LOKI_EL3_CMD_MARK, (u64)source, (u64)payload, 0,
+			      seq_out ? &seq : NULL, NULL, NULL);
+	if (seq_out)
+		*seq_out = seq;
+	return rc;
 }
 
 int loki_sec_status_full(u32 *status, u64 *write_seq,

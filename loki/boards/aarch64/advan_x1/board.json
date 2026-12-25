@@ -155,6 +155,13 @@
     "stage_max_size": 262144,
     "uboot_phys_base": "0x60000000"
   },
+  "hyp": {
+    "note": "EL2 Loki hyp subpartition loaded by the stock-LK stub into RKP_NS (0xD0200000, kernel reserved no-map). EL3 redirects MTK_SIP_KERNEL_BOOT to it only on the stock-LK/Android path; U-Boot path stays EL2 native.",
+    "load_addr": "0xD0200000",
+    "max_size": 131072,
+    "persist_addr": "0xD03D0000",
+    "persist_size": 196608
+  },
   "no_display": {
     "_note": "Skip display/bootlogo init in both boot stages: bl2_ext disp_init/logo calls (runs before LK) and LK disp_sw_init/drv_video_init. Fail-closed stock-byte checks; cert2 recomputed.",
     "patches": [

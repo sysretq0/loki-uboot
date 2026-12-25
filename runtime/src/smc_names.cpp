@@ -146,6 +146,7 @@ std::string decode_psci_fid(uint32_t fid) {
 std::string decode_smc_name(uint32_t fid) {
     const uint32_t hi = fid & 0xFFFF0000U;
     const uint16_t lo = static_cast<uint16_t>(fid & 0xFFFFU);
+    if (fid == 0x4C4B4D4BU) return "LOKI_MARK";  /* record-only MARK FID */
     if (hi == 0x82000000U || hi == 0xC2000000U) {
         for (const auto& e : kSipSmcNames) {
             if (e.lo == lo) {

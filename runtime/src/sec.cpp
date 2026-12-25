@@ -5,14 +5,14 @@
  *   loki sec status
  *   loki sec config show|on|off
  *   loki sec smc dump [secure|normal|all] [--tail N] [--all]
- *                      [--follow|-f] [--file PATH]
+ *                      [--follow|-f] [--verify] [--file PATH]
  *   loki sec smc save <FILE>
  *
  * Sec tracing is for timing: when SMCs happen, in what order.
  * The ring is 512 KiB at 0xBFF40000: 64 KiB early (frozen, holds
  * the firmware loading SMCs) + 448 KiB continuous (circular).
- * Each record is 96 bytes (v3): cntpct, FID/CPU/flags, a1..a4,
- * r0..r3, ELR_EL3, SPSR_EL3, plus untouched-return/context flags.
+ * Each record is 112 bytes (v4): cntpct, FID/CPU/flags, a1..a4,
+ * r0..r3, ELR_EL3, SPSR_EL3, seq, boot_id and CRC32.
  * The NS flag (bit 2) differentiates normal world (1) from secure world (0).
  *
  * Output format matches the U-Boot `sec ring` command, so a
@@ -56,27 +56,39 @@ struct RingHeader {
     uint32_t version = 0;
     uint32_t capacity = 0;
     uint32_t rec_size = 0;
+    uint64_t boot_cntpct = 0;
+    uint32_t boot_id = 0;
+    uint32_t build_hash = 0;
+    uint32_t hdr_crc = 0;
+    uint32_t ext_magic = 0;
+    uint32_t ext_info = 0;
+    uint32_t hyp_present = 0;
+    uint32_t hyp_version = 0;
+    uint32_t hyp_heartbeat = 0;
     uint64_t write_seq = 0;
     uint32_t filter_mask = 0;
     uint32_t flags = 0;
-    uint64_t boot_cntpct = 0;
-    uint32_t rsv_ext_magic = 0;
-    uint32_t rsv_ext_info = 0;
+    uint64_t hyp_slot_pa = 0;
+    bool hdr_crc_ok = false;
 
     bool valid(uint32_t max_capacity) const {
-        return magic == LOKI_EL3_RING_MAGIC &&
+        return hdr_crc_ok &&
+               magic == LOKI_EL3_RING_MAGIC &&
                version == LOKI_EL3_RING_VERSION &&
                rec_size == LOKI_EL3_RING_REC_SIZE &&
                capacity >= 1U && capacity <= max_capacity;
     }
     bool has_stage2() const {
-        return rsv_ext_magic == LOKI_EL3_EXT_MAGIC;
+        return ext_magic == LOKI_EL3_EXT_MAGIC;
     }
     bool stage2_no_reset() const {
-        return (rsv_ext_info & LOKI_EL3_RING_EXT_NO_RESET) != 0U;
+        return (ext_info & LOKI_EL3_RING_EXT_NO_RESET) != 0U;
     }
     uint32_t stage2_version() const {
-        return rsv_ext_info >> LOKI_EL3_RING_EXT_VERSION_SHIFT;
+        return ext_info >> LOKI_EL3_RING_EXT_VERSION_SHIFT;
+    }
+    bool damaged() const {
+        return (flags & LOKI_EL3_RING_FLAG_DAMAGED) != 0U;
     }
 };
 
@@ -96,6 +108,9 @@ struct SmcRecord {
     uint64_t r3 = 0;
     uint64_t elr = 0;
     uint64_t spsr = 0;
+    uint32_t boot_id = 0;
+    uint32_t crc32 = 0;
+    bool crc_ok = false;
 
     bool is_normal_world() const {
         return (flags & LOKI_SMC_FLAG_NORMAL_WORLD) != 0U;
@@ -108,6 +123,9 @@ struct SmcRecord {
     }
     bool is_synthetic() const {
         return (flags & LOKI_SMC_FLAG_SYNTHETIC) != 0U;
+    }
+    bool is_marker() const {
+        return (flags & LOKI_SMC_FLAG_MARKER) != 0U;
     }
     bool untouched(unsigned idx) const {
         return (flags & (1U << (8U + idx))) != 0U;
@@ -125,17 +143,25 @@ RingHeader parse_ring_header(const uint8_t* buf, size_t len) {
     h.version = rd_le32(buf + 4);
     h.capacity = rd_le32(buf + 8);
     h.rec_size = rd_le32(buf + 12);
-    h.write_seq = rd_le64(buf + 16);
-    h.filter_mask = rd_le32(buf + 24);
-    h.flags = rd_le32(buf + 28);
-    h.boot_cntpct = rd_le64(buf + 32);
-    h.rsv_ext_magic = rd_le32(buf + 40);
-    h.rsv_ext_info = rd_le32(buf + 44);
+    h.boot_cntpct = rd_le64(buf + 16);
+    h.boot_id = rd_le32(buf + 24);
+    h.build_hash = rd_le32(buf + 28);
+    h.hdr_crc = rd_le32(buf + 32);
+    h.ext_magic = rd_le32(buf + 36);
+    h.ext_info = rd_le32(buf + 40);
+    h.hyp_present = rd_le32(buf + 44);
+    h.hyp_version = rd_le32(buf + 48);
+    h.hyp_heartbeat = rd_le32(buf + 52);
+    h.write_seq = rd_le64(buf + 56);
+    h.filter_mask = rd_le32(buf + 64);
+    h.flags = rd_le32(buf + 68);
+    h.hyp_slot_pa = rd_le64(buf + 72);
+    h.hdr_crc_ok = (crc32_ieee(buf, LOKI_EL3_HDR_CRC_LEN) == h.hdr_crc);
     return h;
 }
 
 // Read one record at ring-relative byte offset `off`
-// (offset includes the 64-byte header). Returns false if the
+// (offset includes the 128-byte header). Returns false if the
 // offset is out of range.
 bool read_record(const std::vector<uint8_t>& buf, uint64_t off,
                  SmcRecord& rec) {
@@ -155,6 +181,10 @@ bool read_record(const std::vector<uint8_t>& buf, uint64_t off,
     rec.r3 = rd_le64(p + 72);
     rec.elr = rd_le64(p + 80);
     rec.spsr = rd_le64(p + 88);
+    rec.seq = rd_le64(p + 96);
+    rec.boot_id = rd_le32(p + 104);
+    rec.crc32 = rd_le32(p + 108);
+    rec.crc_ok = (crc32_ieee(p, LOKI_EL3_REC_CRC_LEN) == rec.crc32);
     return true;
 }
 
@@ -167,6 +197,18 @@ bool record_matches(const SmcRecord& rec, WorldFilter filter) {
 void print_record_compact(uint64_t seq, const SmcRecord& rec) {
     const char* ns = rec.is_normal_world() ? "N" : "S";
     const char* early = rec.is_early() ? "E" : " ";
+    if (rec.is_marker()) {
+        std::printf("%5llu %12llu %08x %s%s cpu%u a1=%016llx MARK "
+                    "source=%llu payload=0x%08x %s\n",
+                    static_cast<unsigned long long>(seq),
+                    static_cast<unsigned long long>(rec.cntpct),
+                    rec.fid, ns, early, static_cast<unsigned>(rec.cpu),
+                    static_cast<unsigned long long>(rec.a1),
+                    static_cast<unsigned long long>(rec.a1 & 0xFFFFFFFFULL),
+                    static_cast<unsigned>(rec.a2 & 0xFFFFFFFFU),
+                    decode_smc_name(rec.fid).c_str());
+        return;
+    }
     if (rec.is_synthetic()) {
         std::printf("%5llu %12llu %08x %s%s cpu%u a1=%016llx synth repeats=%llu total=%llu %s\n",
                     static_cast<unsigned long long>(seq),
@@ -325,7 +367,8 @@ bool collect_ring(const std::vector<uint8_t>& buf, uint32_t base_off,
                            slot * LOKI_EL3_RING_REC_SIZE;
             SmcRecord rec;
             if (!read_record(buf, off, rec)) break;
-            rec.seq = seq - 1;
+            if (!rec.crc_ok || rec.seq != seq - 1 ||
+                rec.boot_id != hdr.boot_id) continue;
             if (!record_matches(rec, filter)) continue;
             seqs.push_back(seq - 1);
             if (static_cast<int64_t>(seqs.size()) >= tail) break;
@@ -337,7 +380,8 @@ bool collect_ring(const std::vector<uint8_t>& buf, uint32_t base_off,
                            slot * LOKI_EL3_RING_REC_SIZE;
             SmcRecord rec;
             if (!read_record(buf, off, rec)) break;
-            rec.seq = *it;
+            if (!rec.crc_ok || rec.seq != *it ||
+                rec.boot_id != hdr.boot_id) continue;
             out.push_back(rec);
         }
         return true;
@@ -348,7 +392,8 @@ bool collect_ring(const std::vector<uint8_t>& buf, uint32_t base_off,
                        slot * LOKI_EL3_RING_REC_SIZE;
         SmcRecord rec;
         if (!read_record(buf, off, rec)) break;
-        rec.seq = seq;
+        if (!rec.crc_ok || rec.seq != seq ||
+            rec.boot_id != hdr.boot_id) continue;
         if (!record_matches(rec, filter)) continue;
         out.push_back(rec);
     }
@@ -371,17 +416,17 @@ int cmd_status(const RuntimeOpts& opts) {
         std::printf("  hook present: %s\n", hook ? "yes (ring header valid)"
                                                  : "no");
         if (early.valid(kEarlyCapacity)) {
-            std::printf("  early ring: valid | seq=%llu cap=%u filter=0x%x\n",
+            std::printf("  early ring: valid | seq=%llu cap=%u filter=0x%x boot=0x%08x\n",
                         static_cast<unsigned long long>(early.write_seq),
-                        early.capacity, early.filter_mask);
+                        early.capacity, early.filter_mask, early.boot_id);
         } else {
-            std::printf("  early ring: empty/inactive (magic=0x%08x)\n",
-                        early.magic);
+            std::printf("  early ring: empty/inactive (magic=0x%08x hdr_crc=%s)\n",
+                        early.magic, early.hdr_crc_ok ? "ok" : "bad");
         }
         if (cont.valid(kContCapacity)) {
-            std::printf("  continuous ring: valid | seq=%llu cap=%u filter=0x%x\n",
+            std::printf("  continuous ring: valid | seq=%llu cap=%u filter=0x%x boot=0x%08x\n",
                         static_cast<unsigned long long>(cont.write_seq),
-                        cont.capacity, cont.filter_mask);
+                        cont.capacity, cont.filter_mask, cont.boot_id);
             // Tracing on/off is not visible from userspace (no SMC).
             // Read write_seq twice; if it advances, the hook logs.
             ::usleep(200000);
@@ -399,8 +444,8 @@ int cmd_status(const RuntimeOpts& opts) {
                 }
             }
         } else {
-            std::printf("  continuous ring: empty/inactive (magic=0x%08x)\n",
-                        cont.magic);
+            std::printf("  continuous ring: empty/inactive (magic=0x%08x hdr_crc=%s)\n",
+                        cont.magic, cont.hdr_crc_ok ? "ok" : "bad");
         }
         bool s2 = early.has_stage2() || cont.has_stage2();
         if (s2) {
@@ -410,6 +455,14 @@ int cmd_status(const RuntimeOpts& opts) {
                         h.stage2_version());
         } else {
             std::printf("  stage-2: not attached (no header metadata)\n");
+        }
+        const RingHeader& hh = early.hyp_present ? early : cont;
+        if (hh.hyp_present) {
+            std::printf("  hyp: present=%u version=0x%x heartbeat=%u slot_pa=0x%llx\n",
+                        hh.hyp_present, hh.hyp_version, hh.hyp_heartbeat,
+                        static_cast<unsigned long long>(hh.hyp_slot_pa));
+        } else {
+            std::printf("  hyp: not present (EL2 native path)\n");
         }
     }
 
@@ -549,6 +602,7 @@ struct DumpOpts {
     bool summary = false;
     bool tail_explicit = false;
     bool coverage = false;
+    bool verify = false;
 };
 
 int do_coverage(const RuntimeOpts& opts, const DumpOpts& dopts)
@@ -728,7 +782,8 @@ int do_dump_follow(const RuntimeOpts& opts, const DumpOpts& dopts) {
                                slot * LOKI_EL3_RING_REC_SIZE;
                 SmcRecord rec;
                 if (!read_record(buf, off, rec)) break;
-                rec.seq = s;
+                if (!rec.crc_ok || rec.seq != s ||
+                    rec.boot_id != c.boot_id) continue;
                 if (record_matches(rec, dopts.filter))
                     print_record(s, rec, dopts.full);
             }
@@ -737,6 +792,106 @@ int do_dump_follow(const RuntimeOpts& opts, const DumpOpts& dopts) {
     }
     std::printf("\nsec: stopped.\n");
     return 0;
+}
+
+bool verify_ring(const std::vector<uint8_t>& buf, uint32_t base_off,
+                 uint32_t capacity, const char* name) {
+    if (base_off + LOKI_EL3_RING_HDR_SIZE > buf.size()) {
+        std::printf("verify: %s: ring offset out of range\n", name);
+        return false;
+    }
+    RingHeader h = parse_ring_header(buf.data() + base_off,
+                                     buf.size() - base_off);
+    std::printf("verify: %s header magic=0x%08x version=%u capacity=%u "
+                "rec_size=%u hdr_crc=%s boot_id=0x%08x boot_cntpct=%llu\n",
+                name, h.magic, h.version, h.capacity, h.rec_size,
+                h.hdr_crc_ok ? "ok" : "BAD",
+                h.boot_id,
+                static_cast<unsigned long long>(h.boot_cntpct));
+    if (!h.valid(capacity)) {
+        // Header is damaged; records are self-describing (CRC + seq).
+        std::map<uint64_t, SmcRecord> recovered;
+        for (uint32_t slot = 0; slot < capacity; ++slot) {
+            uint64_t off = base_off + LOKI_EL3_RING_HDR_SIZE +
+                           static_cast<uint64_t>(slot) *
+                               LOKI_EL3_RING_REC_SIZE;
+            SmcRecord rec;
+            if (!read_record(buf, off, rec)) break;
+            if (rec.crc_ok) recovered[rec.seq] = rec;
+        }
+        uint64_t st[4] = {0, 0, 0, 0};
+        for (const auto& kv : recovered)
+            st[(kv.second.flags >> LOKI_SMC_FLAG_STAGE_SHIFT) & 3U]++;
+        std::printf("verify: %s header invalid; recovered %zu record(s) "
+                    "by CRC (stages LK=%llu U-Boot=%llu OS=%llu HYP=%llu)\n",
+                    name, recovered.size(),
+                    (unsigned long long)st[0], (unsigned long long)st[1],
+                    (unsigned long long)st[2], (unsigned long long)st[3]);
+        return false;
+    }
+    if (h.damaged()) {
+        std::printf("verify: %s header is flagged DAMAGED\n", name);
+    }
+    uint64_t total = h.write_seq;
+    uint64_t count = total < capacity ? total : capacity;
+    uint64_t start = total - count;
+    uint64_t good = 0, bad = 0, seq_bad = 0, boot_bad = 0;
+    uint64_t st[4] = {0, 0, 0, 0};
+    uint64_t markers = 0;
+    for (uint64_t seq = start; seq < total; ++seq) {
+        uint64_t slot = seq % capacity;
+        uint64_t off = base_off + LOKI_EL3_RING_HDR_SIZE +
+                       slot * LOKI_EL3_RING_REC_SIZE;
+        SmcRecord rec;
+        if (!read_record(buf, off, rec)) break;
+        if (!rec.crc_ok) {
+            bad++;
+            std::printf("verify: %s damaged record seq=%llu fid=0x%08x "
+                        "stored_crc=0x%08x\n", name,
+                        static_cast<unsigned long long>(seq), rec.fid,
+                        rec.crc32);
+            continue;
+        }
+        if (rec.seq != seq) {
+            seq_bad++;
+            std::printf("verify: %s seq mismatch slot=%llu record_seq=%llu\n",
+                        name, static_cast<unsigned long long>(seq),
+                        static_cast<unsigned long long>(rec.seq));
+            continue;
+        }
+        if (rec.boot_id != h.boot_id) {
+            boot_bad++;
+            std::printf("verify: %s boot_id mismatch seq=%llu record=0x%08x "
+                        "header=0x%08x\n", name,
+                        static_cast<unsigned long long>(seq),
+                        rec.boot_id, h.boot_id);
+        }
+        good++;
+        st[(rec.flags >> LOKI_SMC_FLAG_STAGE_SHIFT) & 3U]++;
+        if (rec.is_marker()) markers++;
+    }
+    std::printf("verify: %s records good=%llu damaged=%llu seq_bad=%llu "
+                "boot_mismatch=%llu markers=%llu stages LK=%llu U-Boot=%llu "
+                "OS=%llu HYP=%llu\n",
+                name, (unsigned long long)good, (unsigned long long)bad,
+                (unsigned long long)seq_bad, (unsigned long long)boot_bad,
+                (unsigned long long)markers,
+                (unsigned long long)st[0], (unsigned long long)st[1],
+                (unsigned long long)st[2], (unsigned long long)st[3]);
+    return !h.damaged() && bad == 0 && seq_bad == 0 && boot_bad == 0;
+}
+
+int do_verify(const RuntimeOpts& opts, const DumpOpts& dopts) {
+    std::vector<uint8_t> buf;
+    std::string err;
+    if (!load_ring(opts, dopts.file, buf, err)) {
+        std::fprintf(stderr, "[!] %s\n", err.c_str());
+        return 1;
+    }
+    bool ok = verify_ring(buf, 0, kEarlyCapacity, "early");
+    ok = verify_ring(buf, kContOff, kContCapacity, "continuous") && ok;
+    std::printf("verify: %s\n", ok ? "OK" : "FAILED");
+    return ok ? 0 : 1;
 }
 
 int cmd_smc_dump(const RuntimeOpts& opts, int argc, char** argv) {
@@ -761,6 +916,8 @@ int cmd_smc_dump(const RuntimeOpts& opts, int argc, char** argv) {
             dopts.summary = true;
         } else if (a == "--coverage") {
             dopts.coverage = true;
+        } else if (a == "--verify") {
+            dopts.verify = true;
         } else if (a == "--tail" && i + 1 < argc) {
             int64_t v = 0;
             if (!parse_i64(argv[++i], v) || v < 0) {
@@ -783,6 +940,8 @@ int cmd_smc_dump(const RuntimeOpts& opts, int argc, char** argv) {
     }
     if ((dopts.summary || dopts.coverage) && !dopts.tail_explicit)
         dopts.all = true;
+    if (dopts.verify)
+        return do_verify(opts, dopts);
     if (dopts.coverage)
         return do_coverage(opts, dopts);
     if (dopts.follow)
@@ -833,7 +992,7 @@ void print_sec_help() {
         "                      (raw target FIDs; takes effect next boot via\n"
         "                      U-Boot or `sec filter` live)\n"
         "  smc dump [secure|normal] [--tail N] [--all] [--follow|-f]\n"
-        "           [--full|--compact] [--summary] [--coverage]\n"
+        "           [--full|--compact] [--summary] [--coverage] [--verify]\n"
         "                      Dump the SMC ring: early ring (all records)\n"
         "                      then the continuous ring (last N, default 16).\n"
         "                      secure = normal-world flag clear only;\n"
@@ -845,6 +1004,8 @@ void print_sec_help() {
         "                      continuous records unless --tail is set).\n"
         "                      --coverage reports known/unknown FIDs with\n"
         "                      first occurrence and total counts.\n"
+        "                      --verify validates header and record CRCs,\n"
+        "                      seq gaps and boot IDs, and prints stage tags.\n"
         "                      --follow streams new records until Ctrl+C.\n"
         "  smc dump --file <PATH> [--tail N] [--all] [secure|normal]\n"
         "                      Dump a saved ring file instead of /dev/mem\n"
@@ -856,8 +1017,8 @@ void print_sec_help() {
         "\n"
         "Notes:\n"
         "  - The ring is 512 KiB at 0xBFF40000: 64 KiB early (frozen)\n"
-        "    + 448 KiB continuous (circular). Each record is 80 bytes\n"
-        "    (v2: includes r0..r3).\n"
+        "    + 448 KiB continuous (circular). Each record is 112 bytes\n"
+        "    (v4: seq, boot_id, CRC32; 128-byte header).\n"
         "  - Sec tracing is for timing: when SMCs happen, in what order.\n"
         "  - Android has no /dev/mem; uses /proc/atf_log/raw_dump_all\n"
         "    (`loki sec smc save`), copy the file to Android, then\n"
@@ -869,7 +1030,8 @@ void print_smc_help() {
         "Usage: loki sec smc <dump|save> [ARGS]\n"
         "\n"
         "  dump [secure|normal|all] [--tail N] [--all] [--follow|-f]\n"
-        "       [--full|--compact] [--summary] [--coverage] [--file <PATH>]\n"
+        "       [--full|--compact] [--summary] [--coverage] [--verify]\n"
+        "       [--file <PATH>]\n"
         "      Dump the SMC ring. Early ring first (all records),\n"
         "      then the continuous ring (last N, default 16).\n"
         "      --all dumps all continuous-ring records.\n"
@@ -879,6 +1041,8 @@ void print_smc_help() {
         "      and counts; defaults continuous to --all unless --tail.\n"
         "      --coverage reports known/unknown FIDs with first\n"
         "      occurrence and total counts.\n"
+        "      --verify checks header/record CRC32, seq gaps, boot_id\n"
+        "      and prints handoff stage counts (read-only).\n"
         "      --follow streams new records until Ctrl+C (live ring\n"
         "      only, not with --file).\n"
         "      --file reads a saved ring file instead of /dev/mem.\n"

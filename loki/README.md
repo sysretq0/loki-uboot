@@ -33,8 +33,13 @@ See `include/configs/mt6789.h`.
 - Stock firmware loading (SCP, SPM, DPM, modem) and consys/wifi
   DT carveouts are implemented in `board/mediatek/mt6789/firmware.c`.
   See `docs/firmware-loading.md`.
-- `loki_hyp` (EL2) and `loki_init` (EL1) are not implemented yet.
-  Their entries in the Loki Firmware submenu are RAM flags only.
+- `loki_hyp` (EL2) is implemented as a minimal passive owner: the
+  stock-LK stub loads the `loki_hyp` subpartition into RKP_NS, EL3
+  redirects `MTK_SIP_KERNEL_BOOT` to it, and it drops the kernel to
+  EL1h while keeping a persistent boot record. EL2 SMC trapping is
+  not implemented yet; the U-Boot path stays EL2 native.
+- `loki_init` (EL1) is not implemented yet; its menu entry is a RAM
+  flag only.
 
 ## Entry hook — test without losing boot
 

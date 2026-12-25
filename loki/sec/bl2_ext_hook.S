@@ -80,6 +80,7 @@ _start:
 	stp	xzr, xzr, [x8, #16]
 	stp	xzr, xzr, [x8, #32]
 	stp	xzr, xzr, [x8, #48]
+	stp	xzr, xzr, [x8, #64]
 
 	/* Patch the SIP entry with a B to the hook. */
 	mov	w4, #(LOKI_EL3_BL31_PATCH_SIP_ENTRY & 0xffff)

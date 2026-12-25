@@ -31,9 +31,6 @@ static int el3_mmap_add(u64 pa, u64 sz, u32 attr)
 
 
 #define LOKI_EL3_INT_AUTO_BUSY		(1U << 31)
-#define LOKI_EL3_INT_AUTO_RETRY_MAX	8U
-#define LOKI_EL3_INT_AUTO_RETRY_SHIFT	24U
-#define LOKI_EL3_INT_AUTO_RETRY_MASK	(0x7FU << LOKI_EL3_INT_AUTO_RETRY_SHIFT)
 
 /* Atomically claim the one-shot auto-init slot in state->flags. If another
  * CPU is initializing or init already finished/permanently failed, this
@@ -56,29 +53,8 @@ static int auto_init_claim(struct loki_el3_state *st)
 	return 1;
 }
 
-/* Release a failed attempt. retry=0 leaves BUSY set (terminal failure: wrong
- * overlap or permanent mapping error). retry=1 clears BUSY and increments the
- * attempt counter; after RETRY_MAX the BUSY bit stays set so tracing stops
- * trying without affecting stock SMC handling. */
-static void auto_init_fail(struct loki_el3_state *st, int retry)
-{
-	volatile u32 *p = &st->flags;
-	u32 old, newv, stx, att;
-
-	if (!retry)
-		return;
-
-	do {
-		__asm__ volatile("ldaxr %w0, [%1]" : "=&r"(old) : "r"(p) : "memory");
-		att = (old & LOKI_EL3_INT_AUTO_RETRY_MASK) >> LOKI_EL3_INT_AUTO_RETRY_SHIFT;
-		newv = (old & ~(LOKI_EL3_INT_AUTO_BUSY | LOKI_EL3_INT_AUTO_RETRY_MASK)) |
-		       ((att + 1U) << LOKI_EL3_INT_AUTO_RETRY_SHIFT);
-		if (att + 1U >= LOKI_EL3_INT_AUTO_RETRY_MAX)
-			newv |= LOKI_EL3_INT_AUTO_BUSY;
-		__asm__ volatile("stlxr %w0, %w1, [%2]"
-				 : "=&r"(stx) : "r"(newv), "r"(p) : "memory");
-	} while (stx != 0U);
-}
+/* Release a failed attempt. We leave BUSY set (terminal failure): tracing
+ * stays off without affecting stock SMC handling. */
 
 /*
  * Unconditional early tracer setup: run at the first MTK SiP SMC after
@@ -97,15 +73,18 @@ void loki_el3_auto_init(void)
 {
 	struct loki_el3_state *const st = el3_state();
 	const u64 ring_pa = LOKI_EL3_RING_PHYS;
-	volatile u64 *eh = (volatile u64 *)ring_pa;
-	volatile u64 *ch = (volatile u64 *)(ring_pa + LOKI_EL3_CONT_OFF);
-	u32 i;
+	volatile struct loki_smc_ring_hdr *eh =
+		(volatile struct loki_smc_ring_hdr *)ring_pa;
+	volatile struct loki_smc_ring_hdr *ch =
+		(volatile struct loki_smc_ring_hdr *)(ring_pa + LOKI_EL3_CONT_OFF);
+	u64 bootpct;
+	u32 boot_id;
 	int rc;
 
 	if (!auto_init_claim(st))
 		return;
 
-	rc = el3_mmap_add(ring_pa, (u64)LOKI_EL3_RING_SIZE, LOKI_EL3_RING_MT_ATTR);
+	rc = el3_mmap_add(ring_pa, (u64)LOKI_EL3_RING_MAP_SIZE, LOKI_EL3_RING_MT_ATTR);
 	st->map_err = (u32)rc;
 	if (rc == -1) {
 		volatile u32 *ah = (volatile u32 *)LOKI_EL3_ATF_LOG_BASE;
@@ -113,29 +92,21 @@ void loki_el3_auto_init(void)
 		    ah[2] < LOKI_EL3_ATF_LOG_MIN_SIZE) {
 			/* Overlap is not the ATF log reservation: never log into
 			 * an unowned region. Terminal failure, tracing disabled. */
-			auto_init_fail(st, 0);
 			return;
 		}
 		st->map_err = 0U;
 	} else if (rc != 0) {
-		/* e.g. ENOMEM in BL31 xlat/mmap tables: bounded retry. */
-		auto_init_fail(st, 1);
 		return;
 	}
 	st->ring_mapped = 1U;
 
-	for (i = 0U; i < LOKI_EL3_RING_HDR_SIZE / 8U; i++) {
-		eh[i] = 0ULL;
-		ch[i] = 0ULL;
-	}
-	/* magic + version, capacity + rec_size, filter_mask + flags */
-	eh[1] = (u64)LOKI_EL3_EARLY_CAPACITY | ((u64)LOKI_EL3_RING_REC_SIZE << 32);
-	ch[1] = (u64)LOKI_EL3_CONT_CAPACITY | ((u64)LOKI_EL3_RING_REC_SIZE << 32);
-	eh[3] = (u64)LOKI_TRACE_FILTER_DEFAULT;
-	ch[3] = (u64)LOKI_TRACE_FILTER_DEFAULT;
-	__asm__ volatile("dmb sy" ::: "memory");
-	eh[0] = (u64)LOKI_EL3_RING_MAGIC | ((u64)LOKI_EL3_RING_VERSION << 32);
-	ch[0] = (u64)LOKI_EL3_RING_MAGIC | ((u64)LOKI_EL3_RING_VERSION << 32);
+	bootpct = read_cntpct();
+	boot_id = (u32)(bootpct ^ (bootpct >> 32));
+	st->boot_id = boot_id;
+	loki_ring_hdr_init(eh, LOKI_EL3_EARLY_CAPACITY, bootpct, boot_id);
+	loki_ring_hdr_init(ch, LOKI_EL3_CONT_CAPACITY, bootpct, boot_id);
+	eh->filter_mask = LOKI_TRACE_FILTER_DEFAULT;
+	ch->filter_mask = LOKI_TRACE_FILTER_DEFAULT;
 	st->write_seq = 0ULL;
 	st->early_seq = 0ULL;
 	st->cont_seq = 0ULL;
@@ -193,8 +164,10 @@ void loki_el3_ctrl_dispatch(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags
 				goto out_rc;
 			}
 			u64 msz = (a3 + 0xFFFULL) & ~0xFFFULL;
-			/* Stage-2 lives in secure DRAM (<2 GiB): strip MT_NS. */
-			u32 dst_attr = LOKI_EL3_RING_MT_ATTR & ~0x10U;
+			/* Stage-2 lives in secure DRAM (<2 GiB, bit31=0 -> 0x09);
+			 * Loki hyp lives in NS DRAM (>=2 GiB, bit31=1 -> 0x19). */
+			u32 dst_attr = (LOKI_EL3_RING_MT_ATTR & ~0x10U) |
+				       ((u32)(a1 >> 27) & 0x10U);
 			int r1 = el3_mmap_add(a2, msz, LOKI_EL3_RING_MT_ATTR);
 			rc = r1;
 			if (r1 == 0 || r1 == -1) {
@@ -259,11 +232,14 @@ void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
 		u64 fp = *(volatile u64 *)(st->ext_entry + LOKI_EL3_EXT_FILTER_OFF);
 		if (fp != 0ULL)
 			ext_drop = ((loki_el3_ext_filter_fn)fp)(fid, a1, a2, a3, a4);
-	} else if ((fid32 - 1U) <= 4U || fid32 == 0xB2000001U ||
+	}
+#ifndef LOKI_EL3_UNIV_SMC_TAP
+	else if ((fid32 - 1U) <= 4U || fid32 == 0xB2000001U ||
 		   fid32 == 0xB2000005U) {
 		/* Minimal pre-Stage-2 fallback: Trustonic scheduler relay. */
 		ext_drop = 1U;
 	}
+#endif
 	if (ext_drop != 0U)
 		return;
 
@@ -274,12 +250,16 @@ void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
 	__asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
 	u32 cpu = (u32)((mpidr & 0xFU) | (((mpidr >> 8) & 0xFU) << 4));
 	u64 r0 = 0ULL, r1 = 0ULL, r2 = 0ULL, r3 = 0ULL;
-	u32 ret_untouched = LOKI_SMC_FLAG_RET_UNTOUCHED_MASK;
+	u32 ret_untouched = 0U;
+#ifndef LOKI_EL3_UNIV_SMC_TAP
+	ret_untouched = LOKI_SMC_FLAG_RET_UNTOUCHED_MASK;
+#endif
 	if (ret != 0) {
 		r0 = ret[0];
 		r1 = ret[1];
 		r2 = ret[2];
 		r3 = ret[3];
+#ifndef LOKI_EL3_UNIV_SMC_TAP
 		ret_untouched = 0U;
 		if (r0 == (u64)fid)
 			ret_untouched |= LOKI_SMC_FLAG_R0_UNTOUCHED;
@@ -289,6 +269,7 @@ void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
 			ret_untouched |= LOKI_SMC_FLAG_R2_UNTOUCHED;
 		if (r3 == a3)
 			ret_untouched |= LOKI_SMC_FLAG_R3_UNTOUCHED;
+#endif
 	}
 	u32 rfl = LOKI_SMC_FLAG_VALID | ret_untouched |
 		  (st->early_frozen ? LOKI_SMC_FLAG_OS_STAGE : 0U);
@@ -309,31 +290,25 @@ void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
 	rfl |= LOKI_SMC_FLAG_CTX_VALID |
 	       ((u32)(st->boot_stage & 3U) << LOKI_SMC_FLAG_STAGE_SHIFT);
 
+	struct ring_dst {
+		volatile struct loki_smc_ring_hdr *hdr;
+		struct loki_smc_rec *rec;
+		u64 seq;
+		u16 extra;
+	} dst[2];
+	u32 nd = 0U;
+	u32 di;
+
 	if (!st->early_frozen) {
 		u64 eseq = loki_atomic_inc_u64(&st->early_seq);
 		if (eseq < (u64)LOKI_EL3_EARLY_CAPACITY) {
-			volatile struct loki_smc_ring_hdr *ehdr =
-				(volatile struct loki_smc_ring_hdr *)rbase;
-			struct loki_smc_rec *rec = (struct loki_smc_rec *)
+			dst[nd].hdr = (volatile struct loki_smc_ring_hdr *)rbase;
+			dst[nd].rec = (struct loki_smc_rec *)
 				(rbase + LOKI_EL3_RING_HDR_SIZE +
 				 eseq * LOKI_EL3_RING_REC_SIZE);
-			rec->cntpct = read_cntpct();
-			rec->fid = fid;
-			rec->cpu = (u16)cpu;
-			rec->flags = (u16)(rfl | LOKI_SMC_FLAG_EARLY);
-			rec->a1 = a1;
-			rec->a2 = a2;
-			rec->a3 = a3;
-			rec->a4 = a4;
-			rec->r0 = r0;
-			rec->r1 = r1;
-			rec->r2 = r2;
-			rec->r3 = r3;
-			rec->elr = elr;
-			rec->spsr = spsr;
-			__asm__ volatile("dmb sy" ::: "memory");
-			if (eseq + 1ULL > ehdr->write_seq)
-				ehdr->write_seq = eseq + 1ULL;
+			dst[nd].seq = eseq;
+			dst[nd].extra = LOKI_SMC_FLAG_EARLY;
+			nd++;
 		}
 		if (kboot)
 			st->early_frozen = 1U;
@@ -342,15 +317,23 @@ void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
 	{
 		u64 cseq = loki_atomic_inc_u64(&st->cont_seq);
 		u32 slot = (u32)(cseq % (u64)LOKI_EL3_CONT_CAPACITY);
-		volatile struct loki_smc_ring_hdr *chdr =
-			(volatile struct loki_smc_ring_hdr *)(rbase + LOKI_EL3_CONT_OFF);
-		struct loki_smc_rec *rec = (struct loki_smc_rec *)
+		dst[nd].hdr = (volatile struct loki_smc_ring_hdr *)
+			(rbase + LOKI_EL3_CONT_OFF);
+		dst[nd].rec = (struct loki_smc_rec *)
 			(rbase + LOKI_EL3_CONT_OFF + LOKI_EL3_RING_HDR_SIZE +
 			 (u64)slot * LOKI_EL3_RING_REC_SIZE);
+		dst[nd].seq = cseq;
+		dst[nd].extra = 0U;
+		nd++;
+	}
+
+	for (di = 0U; di < nd; di++) {
+		struct loki_smc_rec *rec = dst[di].rec;
+
 		rec->cntpct = read_cntpct();
 		rec->fid = fid;
 		rec->cpu = (u16)cpu;
-		rec->flags = (u16)rfl;
+		rec->flags = (u16)(rfl | dst[di].extra);
 		rec->a1 = a1;
 		rec->a2 = a2;
 		rec->a3 = a3;
@@ -361,9 +344,12 @@ void loki_el3_log_smc(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
 		rec->r3 = r3;
 		rec->elr = elr;
 		rec->spsr = spsr;
+		rec->seq = dst[di].seq;
+		rec->boot_id = (u32)st->boot_id;
+		__asm__ volatile("" ::: "memory");
+		rec->crc32 = loki_crc32_ieee(rec, LOKI_EL3_REC_CRC_LEN);
 		__asm__ volatile("dmb sy" ::: "memory");
-		if (cseq + 1ULL > chdr->write_seq)
-			chdr->write_seq = cseq + 1ULL;
+		loki_seq_max_u64(&dst[di].hdr->write_seq, dst[di].seq + 1ULL);
 	}
 
 	(void)loki_atomic_inc_u64(&st->write_seq);
