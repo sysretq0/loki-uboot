@@ -33,6 +33,7 @@
 #define LOKI_EL3_CMD_EXT_LOAD		9U
 #define LOKI_EL3_CMD_LOCK_OS		10U
 #define LOKI_EL3_CMD_MARK		11U
+#define LOKI_EL3_CMD_HYP_PREP		13U
 #define LOKI_EL3_MAGIC			0x4C4F4B49U
 #define LOKI_EL3_ST_EXT_LOADED		(1U << 4)
 
@@ -259,6 +260,44 @@ int loki_sec_lock_os(void)
 void loki_sec_boot_lock(void)
 {
 	(void)loki_sec_lock_os();
+}
+
+/*
+ * U-Boot-path EL2 hyp entry. U-Boot runs at EL2; EL3 fills the shared
+ * LKHP handoff record with the final kernel entry/FDT and returns the
+ * hyp entry. U-Boot then jumps to it at EL2 after cache cleanup.
+ * Returns NULL if hyp is absent, the hook is missing, or U-Boot is not
+ * currently at EL2, so the caller keeps the native EL2 boot path.
+ */
+void *loki_hyp_boot_prepare(void *fdt, void *kernel_ep)
+{
+	u64 el, entry = 0;
+	int rc;
+
+	__asm__ volatile("mrs %0, CurrentEL" : "=r"(el));
+	if (((el >> 2) & 3U) != 2U)
+		return NULL;
+	if (!loki_sec_is_present())
+		return NULL;
+	rc = loki_sec_smc(LOKI_EL3_CMD_HYP_PREP,
+			  (u64)(uintptr_t)kernel_ep, (u64)(uintptr_t)fdt, 1ULL,
+			  &entry, NULL, NULL);
+	if (rc != 0 || entry == 0ULL)
+		return NULL;
+	return (void *)(uintptr_t)entry;
+}
+
+void loki_hyp_boot_jump(void *entry)
+{
+	/* Enter hyp at EL2 (same EL as U-Boot). Hyp drops to the real
+	 * kernel at EL1h using the LKHP record prepared above. */
+	__asm__ volatile("msr daifset, #0xf\n"
+			 "isb\n"
+			 "br %0\n"
+			 :
+			 : "r"((u64)(uintptr_t)entry)
+			 : "memory");
+	__builtin_unreachable();
 }
 
 int loki_sec_early_enable(void)

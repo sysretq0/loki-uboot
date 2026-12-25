@@ -3,24 +3,31 @@
 Minimal EL2 owner loaded by the stock-LK stub. It is a separate mkimg
 subpartition (`loki_hyp`) in `lk.img`, not part of the LK cave.
 
-## Boot flow (stock-LK/Android path)
+## Boot flow (both stock-LK/Android and U-Boot paths)
 
 1. The stock-LK stub loads `loki_sec` (EL3 Stage-2) first, as before.
-2. If the key decision returns to stock LK (Android path), the stub loads
-   `loki_hyp` from the same active `lk`/`lk_a`/`lk_b` container, stages it
-   into RKP_NS at `0xD0200000` through `STAGE_COPY`, and registers the
-   entry with `HYP_CTRL` (command 12, handled by Stage-2).
-3. Stock LK later issues `MTK_SIP_KERNEL_BOOT` (0xC2000115) from EL1h.
-   The EL3 Stage-1 hook saves the real kernel entry/args in the mapped
-   ring-tail page (0xBFFC0000) and redirects the BL31 EL2 handoff to the
-   hyp entry.
-4. The hyp increments a persistent boot record in the reserved RKP_NS
-   tail (0xD03D0000, 192 KiB), publishes `hyp_present`/`hyp_version`/
-   `hyp_heartbeat` in both SMC ring headers, configures EL2 passthrough
-   state, and drops the real kernel at EL1h with the original args.
+2. The stub then loads `loki_hyp` from the same active `lk`/`lk_a`/`lk_b`
+   container, stages it into RKP_NS at `0xD0200000` through `STAGE_COPY`,
+   and registers the entry with `HYP_CTRL` (command 12, handled by
+   Stage-2). This happens on **both** paths.
+3. **Stock-LK/Android path**: stock LK later issues
+   `MTK_SIP_KERNEL_BOOT` (0xC2000115) from EL1h. The EL3 Stage-1 hook
+   saves the real kernel entry/args in the mapped ring-tail page
+   (0xBFFC0000) and redirects the BL31 EL2 handoff to the hyp entry.
+4. **U-Boot path**: U-Boot continues running at EL2 while it loads
+   firmware and prepares the kernel/FDT. At its final `bootm` handoff it
+   calls `HYP_PREP` (command 13); EL3 writes the LKHP record with the
+   real kernel entry/FDT and returns the hyp entry. After cache cleanup
+   U-Boot jumps to that entry at EL2 (`EL2->EL2`), and hyp drops the
+   kernel to EL1h.
+5. In both paths the hyp increments a persistent boot record in the
+   reserved RKP_NS tail (0xD03D0000, 192 KiB), publishes
+   `hyp_present`/`hyp_version`/`hyp_heartbeat` in both SMC ring headers,
+   configures EL2 passthrough state, and drops the real kernel at EL1h
+   with the original args.
 
-The U-Boot path does not load or enable hyp. U-Boot stays at EL2 with
-its existing native boot flow.
+U-Boot still runs at EL2 during boot; hyp only takes over at the final
+kernel handoff. The stock-LK path reaches hyp earlier, at KERNEL_BOOT.
 
 ## What this first cut does and does not do
 
@@ -29,7 +36,8 @@ Implemented:
 - separate `loki_hyp` subpartition with `LKH2` header, SHA/build-id and
   CRC verification by `pack.py`;
 - EL3 `STAGE_COPY` to non-secure RKP_NS (destination bit31 selects
-  `MT_NS`), `HYP_CTRL` registration, and the KERNEL_BOOT redirect;
+  `MT_NS`), `HYP_CTRL` registration, the KERNEL_BOOT redirect for stock
+  LK, and `HYP_PREP` plus the EL2->EL2 `bootm` jump for U-Boot;
 - EL2 entry, per-CPU stack, EL2 passthrough register setup, EL1 clean
   reset state, and EL1h drop with saved boot args;
 - persistent RKP_NS boot record (`LRK2`, boot counter, ring boot_id,

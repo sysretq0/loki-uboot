@@ -99,6 +99,12 @@ int loki_sec_ring_read(u64 off, u64 *buf, u32 len);
 /* Lock privileged EL3 commands before handing control to Linux. */
 int loki_sec_lock_os(void);
 
+/* U-Boot-path EL2 hyp handoff. prepare() fills the shared LKHP record
+ * and returns the EL2 hyp entry (NULL if unavailable/not at EL2).
+ * jump() never returns. */
+void *loki_hyp_boot_prepare(void *fdt, void *kernel_ep);
+void loki_hyp_boot_jump(void *entry) __attribute__((noreturn));
+
 /* Open/close BL31's LK-stage firmware SMC gate (0x482436b8).
  * Returns 0 on success, negative on error. */
 int loki_sec_fw_gate(int enable);

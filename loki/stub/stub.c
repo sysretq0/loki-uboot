@@ -26,10 +26,10 @@
  *   identity PT at 0x601F0000, dcache clean, live framebuffer
  *   from OVL0, then 0xFE007000 fallback, WDT_NONRST
  *   0xCAFE0001, WDT restart in hardware, then arch_mmu_off_jump().
- *   No stock firmware load in v1. On the stock-LK/Android path the
- *   stub also stages the minimal `loki_hyp` EL2 payload into RKP_NS,
- *   then returns to LK; EL3 redirects LK's KERNEL_BOOT handoff to it.
- *   The U-Boot path does not load or enable hyp.
+ *   No stock firmware load in v1. The stub stages `loki_hyp` into
+ *   RKP_NS on both paths: stock-LK/Android reaches it through the EL3
+ *   KERNEL_BOOT redirect; U-Boot reaches it through HYP_PREP at its
+ *   final kernel handoff.
  */
 #include "stub.h"
 #include "board.h"
@@ -107,11 +107,11 @@ static int loki_stub_load_el3_ext(void)
 }
 
 /*
- * Stock-LK/Android path only: load `loki_hyp` from the same lk slot,
- * stage it into RKP_NS through EL3 (destination bit31=1 selects MT_NS),
- * then register the entry with HYP_CTRL. EL3 redirects the later
- * MTK_SIP_KERNEL_BOOT handoff to that EL2 entry. On any failure the
- * stock LK path continues untouched.
+ * Load `loki_hyp` from the same lk slot, stage it into RKP_NS through
+ * EL3 (destination bit31=1 selects MT_NS), then register the entry
+ * with HYP_CTRL. Stock LK/Android reaches it via the EL3 KERNEL_BOOT
+ * redirect; U-Boot reaches it via HYP_PREP. On any failure the native
+ * boot path continues untouched.
  */
 static int loki_stub_attach_hyp(void)
 {
@@ -166,15 +166,15 @@ int loki_stub_main(void)
 	 * records and works on stock Android with U-Boot absent. */
 	(void)loki_stub_load_el3_ext();
 
+	/* Stage EL2 hyp for both paths. Stock-LK/Android reaches it through
+	 * the EL3 KERNEL_BOOT redirect; U-Boot later calls HYP_PREP and
+	 * jumps to the returned EL2 entry itself at final kernel handoff. */
+	(void)loki_stub_attach_hyp();
+
 	/* Intercept first. No payload load before the decision. */
 	entry = loki_entry();
-	if (entry == LOKI_RETURN_TO_LK) {
-		/* Stock-LK/Android path: stage EL2 hyp before LK calls
-		 * MTK_SIP_KERNEL_BOOT. U-Boot path stays EL2 native and
-		 * never loads or enables hyp. */
-		(void)loki_stub_attach_hyp();
+	if (entry == LOKI_RETURN_TO_LK)
 		return 0;
-	}
 
 	/* Trigger held. Only now load the payload. */
 	int rc = loki_stub_load_loki((uint8_t *)(uintptr_t)(LOKI_CHAINLOAD_PHYS_BASE + LOKI_LK_VIRT_OFFSET),

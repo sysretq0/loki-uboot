@@ -175,9 +175,9 @@ flow applies.
   modules from the old Loki architecture are not implemented here:
   init, pmsg, mmio, logs, collect, dtsmap, fwmap, crash,
   spm, sramrom, tee_scan, Stage-2 commands.
-- `loki_hyp` is a passive EL2 owner (boot record in RKP_NS, EL1 drop,
-  ring presence/heartbeat). EL2 SMC trapping/forwarding and previous-
-  boot ring snapshots are not implemented yet.
+- `loki_hyp` is a passive EL2 owner on both paths (boot record in
+  RKP_NS, EL1 drop, ring presence/heartbeat). EL2 SMC trapping/forwarding
+  and previous-boot ring snapshots are not implemented yet.
 - `sec status` cannot tell tracing on/off directly: userspace
   cannot issue SMCs. It reads write_seq twice; if it advances,
   the hook is logging. If the ring is empty, status says so.

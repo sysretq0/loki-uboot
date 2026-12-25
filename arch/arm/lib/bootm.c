@@ -251,6 +251,25 @@ __weak void loki_sec_boot_lock(void)
 {
 }
 
+/*
+ * Loki EL2 hyp handoff on the U-Boot path.
+ * prepare() asks EL3 to fill the shared LKHP record for the final kernel
+ * entry/FDT and returns the EL2 hyp entry, or NULL to keep native boot.
+ * jump() enters hyp at EL2 and never returns; the board provides the
+ * strong version when hyp is built.
+ */
+__weak void *loki_hyp_boot_prepare(void *fdt, void *kernel_ep)
+{
+	(void)fdt;
+	(void)kernel_ep;
+	return NULL;
+}
+
+__weak void loki_hyp_boot_jump(void *entry)
+{
+	(void)entry;
+}
+
 #ifdef CONFIG_ARMV8_SWITCH_TO_EL1
 __weak void *loki_fw_el1_entry(void *fdt, void *kernel_ep)
 {
@@ -284,6 +303,7 @@ static void boot_jump_linux(struct bootm_headers *images, int flag)
 {
 	void (*kernel_entry)(void *fdt_addr, void *res0, void *res1,
 			void *res2);
+	void *hyp_entry = NULL;
 	kernel_entry = (void (*)(void *fdt_addr, void *res0, void *res1,
 				void *res2))images->ep;
 
@@ -295,6 +315,11 @@ static void boot_jump_linux(struct bootm_headers *images, int flag)
 		loki_sec_boot_lock();
 
 	bootm_final(flag);
+	if (!(flag & BOOTM_STATE_OS_FAKE_GO) &&
+	    (IH_ARCH_DEFAULT == IH_ARCH_ARM64) &&
+	    (images->os.arch == IH_ARCH_ARM64))
+		hyp_entry = loki_hyp_boot_prepare((void *)images->ft_addr,
+						  (void *)images->ep);
 	cleanup_before_linux();
 
 	if (!(flag & BOOTM_STATE_OS_FAKE_GO)) {
@@ -302,6 +327,8 @@ static void boot_jump_linux(struct bootm_headers *images, int flag)
 		armv8_setup_psci();
 #endif
 		do_nonsec_virt_switch();
+		if (hyp_entry)
+			loki_hyp_boot_jump(hyp_entry);
 
 		update_os_arch_secondary_cores(images->os.arch);
 

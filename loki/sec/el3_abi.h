@@ -39,6 +39,7 @@
 #define LOKI_EL3_CMD_LOCK_OS		10U	/* irreversible OS lockdown before Linux */
 #define LOKI_EL3_CMD_MARK		11U	/* append marker: x2=source, x3=payload */
 #define LOKI_EL3_CMD_HYP_CTRL		12U	/* LK-stage: x2=enable, x3=hyp_entry_pa */
+#define LOKI_EL3_CMD_HYP_PREP		13U	/* x2=kernel_ep, x3=fdt, x4=aarch64; returns entry in r1 */
 
 /* Stage-2 extension header: function pointer at ext_base + 0x10. */
 #define LOKI_EL3_EXT_FILTER_OFF		0x10U

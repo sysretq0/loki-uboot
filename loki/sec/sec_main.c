@@ -522,6 +522,29 @@ void loki_el3_ext_dispatch(u64 cmd, u64 a1, u64 a2, u64 a3, u64 *out, u64 flags)
 		goto out_rc;
 	}
 
+	/* U-Boot path: U-Boot runs at EL2 and does its own final kernel
+	 * jump. It asks EL3 to fill the shared handoff record, then jumps
+	 * to the returned EL2 hyp entry itself (EL2->EL2). This lets hyp
+	 * own RKP_NS/EL2 and drop the kernel to EL1h on both boot paths
+	 * without forcing U-Boot to run at EL1 during boot. */
+	if (c == LOKI_EL3_CMD_HYP_PREP) {
+		if (!st->ring_mapped || !st->hyp_enabled || !st->hyp_entry) {
+			rc = LOKI_EL3_ERR_UNMAPPED;
+			goto out_rc;
+		}
+		volatile u64 *bi = (volatile u64 *)(u64)LOKI_EL3_HYP_BOOT_INFO_PA;
+		volatile u32 *bi32 = (volatile u32 *)bi;
+		bi32[0] = LOKI_HYP_BOOT_MAGIC;
+		bi32[1] = 0U;
+		bi[1] = a1;		/* real_entry */
+		bi[2] = a2;		/* real_arg0 (fdt) */
+		bi[3] = 0ULL;		/* real_arg1 */
+		bi[4] = a3;		/* aarch64 flag */
+		__asm__ volatile("dmb sy" ::: "memory");
+		out[1] = st->hyp_entry;
+		goto out_rc;
+	}
+
 	if (c == LOKI_EL3_CMD_MARK) {
 		if (!allow_trace_ctrl(st)) {
 			rc = LOKI_EL3_ERR_DENIED;
