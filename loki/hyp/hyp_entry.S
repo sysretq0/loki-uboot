@@ -137,8 +137,10 @@ loki_hyp_primary_entry:
 	msr	sctlr_el1, x9
 	isb
 
-	/* RW=1, SWIO=1; VM=0, TSC=0. */
-	mov_imm32 x9, 0x80000003
+	/* RW=1, SWIO=1; VM=0, TSC=0. Do NOT set VM (bit0): hyp has no
+	 * Stage-2 page tables, so VM=1 makes the kernel's first EL1
+	 * fetch fault into EL2 and watchdog-reset. */
+	mov_imm32 x9, 0x80000002
 	msr	hcr_el2, x9
 	isb
 
